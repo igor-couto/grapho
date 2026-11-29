@@ -3860,7 +3860,7 @@ html[data-theme="dark"] .toast.is-error {
 .board-editor {
   display: grid;
   gap: 8px;
-  max-width: 900px;
+  width: 100%;
 }
 
 .board-editor label {
@@ -3882,6 +3882,12 @@ html[data-theme="dark"] .toast.is-error {
   background: var(--paper);
   color: var(--paper-ink);
   font: 1rem/1.65 var(--font-mono);
+}
+
+/* The source is the only surface in this view, and the caret already says where
+   typing goes; the offset focus ring just doubles the field's own border. */
+.board-editor textarea:focus-visible {
+  outline: none;
 }
 
 /* The card editor is the board's writing surface, so it is wider than the
