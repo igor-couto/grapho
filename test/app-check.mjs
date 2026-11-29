@@ -4853,7 +4853,34 @@ async function checkBoards(cdp, base, dataDir) {
       && description.getBoundingClientRect().height >= 300
       && !form.querySelector("select");
   })()`));
+  // A text selection dragged out of the form reports the click on the dialog
+  // itself, so only a press and release that both land on the backdrop close
+  // the form; the selection must not throw away the card being edited.
+  const backdropClick = await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("boardItemDialog").getBoundingClientRect();
+    const description = document.getElementById("boardCardDescription").getBoundingClientRect();
+    return {
+      from: { x: description.left + description.width / 3, y: description.top + description.height / 2 },
+      outside: { x: Math.max(4, dialog.left - 10), y: dialog.top + dialog.height / 2 },
+    };
+  })()`);
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, ...backdropClick.from });
+  for (let step = 1; step <= 3; step += 1) {
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      buttons: 1,
+      x: backdropClick.from.x + ((backdropClick.outside.x - backdropClick.from.x) * step) / 3,
+      y: backdropClick.from.y + ((backdropClick.outside.y - backdropClick.from.y) * step) / 3,
+    });
+  }
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...backdropClick.outside });
+  check("a selection dragged out of the card form keeps it open", await evaluate(cdp, `document.getElementById("boardItemDialog").open`));
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, ...backdropClick.outside });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...backdropClick.outside });
+  check("clicking outside the card form closes it", await evaluate(cdp, `!document.getElementById("boardItemDialog").open`));
+  await evaluate(cdp, `document.querySelector(".board-add-card").click()`);
   await evaluate(cdp, `document.getElementById("boardItemCancel").click()`);
+  check("Cancel closes the card form", await evaluate(cdp, `!document.getElementById("boardItemDialog").open`));
   check("the columns are centered and fill the available page height", await evaluate(cdp, `(() => {
     const columns = [...document.querySelectorAll(".board-column")];
     const first = columns[0].getBoundingClientRect();

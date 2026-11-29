@@ -116,18 +116,14 @@ itemDialog.addEventListener("close", () => {
   itemEdit?.returnFocus?.focus();
   itemEdit = null;
 });
-itemDialog.addEventListener("click", (event) => {
-  if (event.target === itemDialog) itemDialog.close();
-});
+closeOnBackdropClick(itemDialog);
 deleteCancel.addEventListener("click", () => deleteDialog.close());
 deleteForm.addEventListener("submit", acceptCardDelete);
 deleteDialog.addEventListener("close", () => {
   cardDelete?.returnFocus?.focus();
   cardDelete = null;
 });
-deleteDialog.addEventListener("click", (event) => {
-  if (event.target === deleteDialog) deleteDialog.close();
-});
+closeOnBackdropClick(deleteDialog);
 document.addEventListener("keydown", (event) => {
   if (
     loaded && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
@@ -140,6 +136,20 @@ document.addEventListener("keydown", (event) => {
 onExtensionsChange(() => {
   if (loaded && mode.hidden === extensionEnabled("boards")) setMode(editing);
 });
+
+// Only a press and release that both land on the backdrop close the dialog.
+// A text selection dragged out of a field ends with a click reported on the
+// dialog itself, and that must not throw the card being edited away.
+function closeOnBackdropClick(dialog) {
+  let backdropPress = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    backdropPress = event.button === 0 && event.target === dialog;
+  });
+  dialog.addEventListener("pointerup", (event) => {
+    if (backdropPress && event.target === dialog) dialog.close();
+    backdropPress = false;
+  });
+}
 
 loadBoard();
 
