@@ -1,25 +1,34 @@
 use super::{
-    copy_document_files, directory_key, document_files_for, filename_key, folder_for, index_bytes,
-    load_document, markdown_files, normalize_title, remove_copies, valid_filename, write_data_file,
-    Document, DocumentMetadata, FilenameSet, LibraryIndex, RelocateError, State, Store, StoreError,
-    INDEX_FILE, MARKDOWN_SUFFIX,
+    copy_document_files, directory_key, document_files_for, filename_key, folder_for, has_suffix,
+    index_bytes, load_document, markdown_files, normalize_title, remove_copies, valid_filename,
+    write_data_file, Document, DocumentMetadata, FilenameSet, LibraryIndex, RelocateError, State,
+    Store, StoreError, INDEX_FILE, MARKDOWN_SUFFIX,
 };
 use crate::markdown;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio::fs;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 const GENERAL: &str = "General";
 
+/// How long a watched Space folder goes unchecked before the next library load
+/// looks in it again. Page loads can happen constantly, so this keeps a refresh
+/// from reading every watched folder each time.
+const WATCH_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Space {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// Look for Markdown files added to this Space's folder outside Grapho.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
 }
 
 #[derive(Serialize)]
@@ -27,6 +36,16 @@ pub struct SpaceSummary {
     id: Uuid,
     name: String,
     available: bool,
+    /// A Space with its own folder is the only kind Grapho can rescan.
+    reloadable: bool,
+    watch: bool,
+}
+
+/// A check of one Space folder: the documents it adopted and the files it
+/// could not import.
+pub struct Reloaded {
+    pub documents: Vec<Document>,
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -34,6 +53,7 @@ pub enum SpaceError {
     Name,
     NameTaken,
     Missing,
+    NoFolder,
     Import(String),
     Folder(RelocateError),
     Store(StoreError),
@@ -66,6 +86,8 @@ impl Store {
                 id,
                 name: space.name,
                 available,
+                reloadable: space.folder.is_some(),
+                watch: space.watch,
             })
             .collect()
     }
@@ -95,6 +117,10 @@ impl Store {
         state
             .require_available_space(id)
             .map_err(SpaceError::Store)?;
+        // Editing the name or folder must not lose the folder check.
+        let watch = id
+            .and_then(|id| state.index.spaces.get(&id))
+            .is_some_and(|space| space.watch);
         let name = space.name.to_lowercase();
         if name == GENERAL.to_lowercase()
             || state
@@ -174,6 +200,7 @@ impl Store {
         }
 
         let id = id.unwrap_or_else(Uuid::new_v4);
+        space.watch = watch;
         let imported = if import_markdown {
             read_import(target, id, &mut index).await?
         } else {
@@ -289,6 +316,172 @@ impl Store {
         }
         Ok(Some(document))
     }
+
+    /// Add top-level Markdown files that appeared in a Space's own folder since
+    /// the index was written.
+    ///
+    /// A file whose name the index already knows is that document's body, so it
+    /// is left alone; only files the library has never seen become documents.
+    /// The folder is read without holding the write lock, and the commit checks
+    /// the index again, so a save or rename that lands meanwhile still wins.
+    pub async fn reload_space(&self, id: Uuid) -> Result<Reloaded, SpaceError> {
+        let (folder, known) = {
+            let state = self.state.read().await;
+            let space = state.index.spaces.get(&id).ok_or(SpaceError::Missing)?;
+            let folder = space.folder.clone().ok_or(SpaceError::NoFolder)?;
+            state
+                .require_available_space(Some(id))
+                .map_err(SpaceError::Store)?;
+            let known = state
+                .index
+                .documents
+                .values()
+                .filter(|metadata| metadata.space_id == Some(id))
+                .map(|metadata| filename_key(&metadata.filename))
+                .collect();
+            (folder, known)
+        };
+        let scan = scan_new_markdown(&folder, id, &known).await;
+        self.note_watch_attempt(id).await;
+        let SpaceScan {
+            documents,
+            problems,
+        } = scan?;
+        if documents.is_empty() {
+            return Ok(Reloaded {
+                documents: Vec::new(),
+                problems,
+            });
+        }
+
+        let mut state = self.state.write().await;
+        state
+            .require_space(Some(id))
+            .map_err(|_| SpaceError::Missing)?;
+        state
+            .require_available_space(Some(id))
+            .map_err(SpaceError::Store)?;
+        if state.index.spaces[&id].folder.as_deref() != Some(folder.as_path()) {
+            return Err(SpaceError::Import(
+                "The Space's folder changed while Grapho was checking it. Try again.".to_owned(),
+            ));
+        }
+        let mut claimed: HashSet<String> = state
+            .index
+            .documents
+            .values()
+            .filter(|metadata| metadata.space_id == Some(id))
+            .map(|metadata| filename_key(&metadata.filename))
+            .collect();
+        let mut index = state.index.clone();
+        let mut imported = Vec::new();
+        for (document, metadata) in documents {
+            if !claimed.insert(filename_key(&metadata.filename)) {
+                continue;
+            }
+            index.documents.insert(document.id, metadata);
+            imported.push(document);
+        }
+        if !imported.is_empty() {
+            state.commit_index(index, &[]).await?;
+            for document in &imported {
+                state.documents.insert(document.id, document.clone());
+            }
+        }
+        Ok(Reloaded {
+            documents: imported,
+            problems,
+        })
+    }
+
+    /// Check watched Space folders for Markdown added outside Grapho, at most
+    /// once per interval. Answers with the IDs of the documents it adopted.
+    pub async fn refresh_watched_spaces(&self) -> Vec<Uuid> {
+        let due = self.watched_spaces_due().await;
+        if due.is_empty() {
+            return Vec::new();
+        }
+        // A burst of page loads should not read the same folders at once.
+        let Ok(_guard) = self.watch_lock.try_lock() else {
+            return Vec::new();
+        };
+        let mut imported = Vec::new();
+        for id in due {
+            if !self.watch_is_due(id).await {
+                continue;
+            }
+            match self.reload_space(id).await {
+                Ok(reloaded) => {
+                    imported.extend(reloaded.documents.iter().map(|document| document.id));
+                }
+                Err(error) => eprintln!("couldn't check a watched Space for new files: {error:?}"),
+            }
+        }
+        imported
+    }
+
+    /// Turn the folder check on or off for one Space.
+    pub async fn set_space_watch(&self, id: Uuid, watch: bool) -> Result<bool, SpaceError> {
+        let mut state = self.state.write().await;
+        let Some(space) = state.index.spaces.get(&id) else {
+            return Err(SpaceError::Missing);
+        };
+        if watch && space.folder.is_none() {
+            return Err(SpaceError::NoFolder);
+        }
+        if space.watch == watch {
+            return Ok(watch);
+        }
+        let mut index = state.index.clone();
+        index.spaces.get_mut(&id).expect("the Space exists").watch = watch;
+        state.commit_index(index, &[]).await?;
+        // The next library load checks a newly watched folder right away.
+        state.last_watch.remove(&id);
+        Ok(watch)
+    }
+
+    async fn watched_spaces_due(&self) -> Vec<Uuid> {
+        let state = self.state.read().await;
+        state
+            .index
+            .spaces
+            .iter()
+            .filter(|(&id, space)| {
+                space.watch
+                    && space.folder.is_some()
+                    && state.space_is_available(Some(id))
+                    && watch_elapsed(&state, id)
+            })
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    async fn watch_is_due(&self, id: Uuid) -> bool {
+        let state = self.state.read().await;
+        state.index.spaces.get(&id).is_some_and(|space| {
+            space.watch
+                && space.folder.is_some()
+                && state.space_is_available(Some(id))
+                && watch_elapsed(&state, id)
+        })
+    }
+
+    /// Remember that a Space folder was checked, so page loads settle down even
+    /// when the folder could not be read.
+    async fn note_watch_attempt(&self, id: Uuid) {
+        let mut state = self.state.write().await;
+        if state.index.spaces.contains_key(&id) {
+            state.last_watch.insert(id, Instant::now());
+        }
+    }
+}
+
+/// A watched Space is due until the interval has passed since its last check.
+fn watch_elapsed(state: &State, id: Uuid) -> bool {
+    state
+        .last_watch
+        .get(&id)
+        .is_none_or(|checked| checked.elapsed() >= WATCH_INTERVAL)
 }
 
 impl State {
@@ -404,6 +597,103 @@ async fn folder_key(path: &Path) -> Result<PathBuf, SpaceError> {
     directory_key(path)
         .await
         .map_err(|error| SpaceError::Folder(RelocateError::io(path, error)))
+}
+
+struct SpaceScan {
+    documents: Vec<(Document, DocumentMetadata)>,
+    problems: Vec<String>,
+}
+
+/// Read the top-level `.md` files in a Space folder that the index does not
+/// describe yet.
+///
+/// Files that cannot be adopted are reported instead of stopping the scan: a
+/// folder shared with another tool can hold an unreadable or oddly named file,
+/// and the rest of its Markdown should still come in.
+async fn scan_new_markdown(
+    folder: &Path,
+    space: Uuid,
+    known: &HashSet<String>,
+) -> Result<SpaceScan, SpaceError> {
+    let listing = async {
+        let mut entries = fs::read_dir(folder).await?;
+        let mut files: Vec<String> = Vec::new();
+        let mut problems = Vec::new();
+        while let Some(entry) = entries.next_entry().await? {
+            if !entry.file_type().await?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(filename) = name.to_str() else {
+                let lossy = name.to_string_lossy();
+                if has_suffix(&lossy, MARKDOWN_SUFFIX) {
+                    problems.push(format!("“{lossy}” has a name Grapho can't read."));
+                }
+                continue;
+            };
+            if has_suffix(filename, MARKDOWN_SUFFIX) {
+                files.push(filename.to_owned());
+            }
+        }
+        Ok::<_, io::Error>((files, problems))
+    };
+    let (mut files, mut problems) = match timeout(markdown_files::READ_TIMEOUT, listing).await {
+        Ok(Ok(listing)) => listing,
+        Ok(Err(error)) => {
+            return Err(SpaceError::Import(format!(
+                "Couldn't read this Space's folder. {error}"
+            )))
+        }
+        Err(_) => {
+            return Err(SpaceError::Import(
+                "Reading this Space's folder took too long.".to_owned(),
+            ))
+        }
+    };
+    // Read in name order, so which file wins never depends on the filesystem's
+    // directory order.
+    files.sort_by(|left, right| {
+        filename_key(left)
+            .cmp(&filename_key(right))
+            .then_with(|| left.cmp(right))
+    });
+
+    let mut claimed = known.clone();
+    let mut documents = Vec::new();
+    for filename in files {
+        if !valid_filename(&filename, MARKDOWN_SUFFIX) {
+            problems.push(format!("“{filename}” isn't a portable Markdown filename."));
+            continue;
+        }
+        let key = filename_key(&filename);
+        if known.contains(&key) {
+            // The index already has a document for this file.
+            continue;
+        }
+        if !claimed.insert(key) {
+            problems.push(format!(
+                "“{filename}” has the same name as another Markdown file apart from capitalization."
+            ));
+            continue;
+        }
+        let (stem, _) = filename
+            .rsplit_once('.')
+            .expect("validated Markdown filename");
+        let mut document = Document::blank(Uuid::new_v4());
+        document.space_id = Some(space);
+        document.title = normalize_title(stem);
+        let placement = markdown::ImageAttributes::new();
+        let mut metadata = DocumentMetadata::from_document(&document, filename.clone(), placement);
+        match markdown_files::load(folder, document.id, &mut metadata, None).await {
+            Ok(Some(document)) => documents.push((document, metadata)),
+            Ok(None) => {}
+            Err(error) => problems.push(format!("Couldn't read “{filename}”. {error}")),
+        }
+    }
+    Ok(SpaceScan {
+        documents,
+        problems,
+    })
 }
 
 /// Adopt the existing bodies by adding their metadata in the Space's index commit.

@@ -1,4 +1,5 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
+export const DRAWING_COORDINATE_LIMIT = 65535;
 const SQUARE_VIEW = { left: 0, top: 0, right: 1000, bottom: 1000 };
 const TEXT_SIZES = { s: 24, m: 32, l: 44, xl: 60 };
 const TEXT_FAMILIES = {
@@ -295,6 +296,31 @@ function renderPencil(element, unitsPerPixel) {
   return node;
 }
 
+function renderImage(element, box, width, height) {
+  const { left: x, top: y } = box;
+  const rounded = element.style?.edges === "rounded";
+  const radius = rounded ? Math.min(width, height) / 8 : 0;
+  const label = { role: "img", "aria-label": element.alt || "Image" };
+  const attrs = { x, y, width, height, href: element.src };
+  if (!element.crop && !rounded) return svg("image", { ...attrs, ...label });
+
+  if (element.crop) {
+    const { size: [sourceWidth, sourceHeight], insets: [left, top, right, bottom] } = element.crop;
+    const scaleX = width / (sourceWidth - left - right);
+    const scaleY = height / (sourceHeight - top - bottom);
+    Object.assign(attrs, {
+      x: x - left * scaleX, y: y - top * scaleY,
+      width: sourceWidth * scaleX, height: sourceHeight * scaleY, preserveAspectRatio: "none",
+    });
+  }
+  const clipId = "drawing-clip-" + element.id;
+  const clip = svg("clipPath", { id: clipId });
+  clip.append(svg("rect", { x, y, width, height, rx: radius }));
+  const group = svg("g", label);
+  group.append(clip, svg("image", { ...attrs, "clip-path": `url(#${clipId})` }));
+  return group;
+}
+
 export function renderElement(element, unitsPerPixel = 1) {
   let node;
   if (element.type === "pencil") {
@@ -306,10 +332,7 @@ export function renderElement(element, unitsPerPixel = 1) {
     const box = boundsOf([start, end]);
     const width = box.right - box.left, height = box.bottom - box.top;
     if (type === "image") {
-      node = svg("image", {
-        x: box.left, y: box.top, width, height, href: element.src,
-        role: "img", "aria-label": element.alt || "Image",
-      });
+      node = renderImage(element, box, width, height);
     } else if (type === "arrow") {
       const [shaft, ...heads] = arrowPaths(element);
       node = svg("g", {});
@@ -364,6 +387,27 @@ export function elementBounds(element) {
 
 function clamp(value, lower, upper) {
   return Math.max(lower, Math.min(value, upper));
+}
+
+export function cropImage(element, crop) {
+  const { size: [width, height], insets: [left, top, right, bottom] } = crop;
+  const { left: x, top: y, right: endX, bottom: endY } = elementBounds(element);
+  const [oldWidth, oldHeight] = element.crop?.size ?? crop.size;
+  const [oldLeft, oldTop, oldRight, oldBottom] = element.crop?.insets ?? [0, 0, 0, 0];
+  const scaleX = (endX - x) / (oldWidth - oldLeft - oldRight);
+  const scaleY = (endY - y) / (oldHeight - oldTop - oldBottom);
+  const limit = DRAWING_COORDINATE_LIMIT;
+  const nextWidth = Math.max(1, Math.round((width - left - right) * scaleX));
+  const nextHeight = Math.max(1, Math.round((height - top - bottom) * scaleY));
+  const fit = Math.min(1, 2 * limit / nextWidth, 2 * limit / nextHeight);
+  const sizeX = Math.max(1, Math.round(nextWidth * fit));
+  const sizeY = Math.max(1, Math.round(nextHeight * fit));
+  const startX = clamp(Math.round(x + (left - oldLeft) * scaleX), -limit, limit - sizeX);
+  const startY = clamp(Math.round(y + (top - oldTop) * scaleY), -limit, limit - sizeY);
+  const next = { ...element, start: [startX, startY], end: [startX + sizeX, startY + sizeY] };
+  if (crop.insets.some(Boolean)) next.crop = crop;
+  else delete next.crop;
+  return next;
 }
 
 // Distance to a finite segment, including the one-point stroke left by a tap.

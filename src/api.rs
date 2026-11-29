@@ -124,6 +124,10 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         .route("/api/storage", get(get_storage).put(update_storage))
         .route("/api/storage/spaces", post(add_space))
         .route("/api/storage/spaces/{id}", put(update_space))
+        // A Space with its own folder can take in Markdown written outside
+        // Grapho; the browser asks for that check or leaves it to page loads.
+        .route("/api/storage/spaces/{id}/reload", post(reload_space))
+        .route("/api/storage/spaces/{id}/watch", put(watch_space))
         .route("/api/storage/backups", post(add_backup))
         .route("/api/storage/backups/ssh", post(add_ssh_backup))
         .route("/api/storage/backups/google", post(start_google_backup))
@@ -436,6 +440,12 @@ struct DocumentList {
 }
 
 async fn list_documents(State(state): State<AppState>) -> Json<DocumentList> {
+    // Watched Space folders are checked here, so a library page shows files
+    // added outside Grapho without the browser asking for a second request.
+    let imported = state.store.refresh_watched_spaces().await;
+    if !imported.is_empty() {
+        state.backups.mirror_space(imported);
+    }
     Json(DocumentList {
         documents: state.store.list().await,
         spaces: state.store.space_summaries().await,
@@ -1097,25 +1107,94 @@ async fn save_space(
                 .await
                 .map_err(backup_error)?;
         }
-        state.store.save_space(id, Space { name: payload.name, folder }, payload.import_markdown)
+        state
+            .store
+            .save_space(
+                id,
+                Space {
+                    name: payload.name,
+                    folder,
+                    watch: false,
+                },
+                payload.import_markdown,
+            )
             .await
-            .map_err(|error| match error {
-                SpaceError::Name => ApiError::bad_request("Enter a Space name of up to 80 characters."),
-                SpaceError::NameTaken => ApiError::conflict("That Space name is already in use."),
-                SpaceError::Missing => ApiError::not_found(),
-                SpaceError::Import(message) => ApiError::bad_request(message),
-                SpaceError::Folder(RelocateError::Occupied { .. }) => ApiError::conflict(
-                    "That folder holds documents from another library or Space. Choose an empty folder.",
-                ),
-                SpaceError::Folder(error) => relocation_error(error),
-                SpaceError::Store(error) => error.into(),
-            })?
+            .map_err(space_error)?
     };
     let count = imported.len();
     state.backups.mirror_space(imported);
     let mut view = storage_view(state).await;
     view.imported_documents = payload.import_markdown.then_some(count);
     Ok(Json(view))
+}
+
+fn space_error(error: SpaceError) -> ApiError {
+    match error {
+        SpaceError::Name => ApiError::bad_request("Enter a Space name of up to 80 characters."),
+        SpaceError::NameTaken => ApiError::conflict("That Space name is already in use."),
+        SpaceError::Missing => ApiError::not_found(),
+        SpaceError::NoFolder => ApiError::bad_request(
+            "This Space uses the main data folder, so it has no own folder to check. Give it one in Storage first.",
+        ),
+        SpaceError::Import(message) => ApiError::bad_request(message),
+        SpaceError::Folder(RelocateError::Occupied { .. }) => ApiError::conflict(
+            "That folder holds documents from another library or Space. Choose an empty folder.",
+        ),
+        SpaceError::Folder(error) => relocation_error(error),
+        SpaceError::Store(error) => error.into(),
+    }
+}
+
+/// What a Space folder check adopted, in the shape the library cards use.
+#[derive(Serialize)]
+struct SpaceReloaded {
+    added: Vec<DocumentSummary>,
+    /// Files that couldn't be adopted, already worded for the browser.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    problems: Vec<String>,
+}
+
+async fn reload_space(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SpaceReloaded>, ApiError> {
+    let reloaded = state.store.reload_space(id).await.map_err(space_error)?;
+    if !reloaded.documents.is_empty() {
+        state.backups.mirror_space(
+            reloaded
+                .documents
+                .iter()
+                .map(|document| document.id)
+                .collect(),
+        );
+    }
+    Ok(Json(SpaceReloaded {
+        added: reloaded.documents.iter().map(summary_for).collect(),
+        problems: reloaded.problems,
+    }))
+}
+
+#[derive(Deserialize)]
+struct WatchSpaceRequest {
+    watch: bool,
+}
+
+#[derive(Serialize)]
+struct SpaceWatching {
+    watch: bool,
+}
+
+async fn watch_space(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<WatchSpaceRequest>,
+) -> Result<Json<SpaceWatching>, ApiError> {
+    let watch = state
+        .store
+        .set_space_watch(id, payload.watch)
+        .await
+        .map_err(space_error)?;
+    Ok(Json(SpaceWatching { watch }))
 }
 
 #[derive(Deserialize)]
@@ -2066,11 +2145,29 @@ mod tests {
         (app, directory, backups)
     }
 
+    async fn test_app_with_store(
+        password: Option<&str>,
+        drive: Drive,
+    ) -> (Router, PathBuf, Arc<Store>) {
+        let directory = std::env::temp_dir().join(format!("grapho-api-test-{}", Uuid::new_v4()));
+        let (app, _, store) = build_test_app(&directory, password, drive).await;
+        (app, directory, store)
+    }
+
     async fn test_app_for_directory(
         directory: &std::path::Path,
         password: Option<&str>,
         drive: Drive,
     ) -> (Router, Arc<BackupMirror>) {
+        let (app, backups, _) = build_test_app(directory, password, drive).await;
+        (app, backups)
+    }
+
+    async fn build_test_app(
+        directory: &std::path::Path,
+        password: Option<&str>,
+        drive: Drive,
+    ) -> (Router, Arc<BackupMirror>, Arc<Store>) {
         let store = Arc::new(
             Store::load(directory.to_owned())
                 .await
@@ -2087,20 +2184,18 @@ mod tests {
             secrets.clone(),
             None,
         );
-        (
-            router(
-                store,
-                auth,
-                ServerOptions {
-                    data_dir_source: Source::Default,
-                    settings_file: Some(settings_file),
-                    backups: backups.clone(),
-                    drive,
-                    secrets,
-                },
-            ),
-            backups,
-        )
+        let app = router(
+            store.clone(),
+            auth,
+            ServerOptions {
+                data_dir_source: Source::Default,
+                settings_file: Some(settings_file),
+                backups: backups.clone(),
+                drive,
+                secrets,
+            },
+        );
+        (app, backups, store)
     }
 
     pub(super) fn get(uri: &str) -> Request {
@@ -3325,6 +3420,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawing_image_options_require_version_13_and_validate_before_saving() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let path = format!("/api/documents/{}/drawing", Uuid::new_v4());
+        let previous = format!("{path}?scene=true&version=12");
+        let current = format!("{path}?scene=true&version=13");
+        let mut scene = json!({
+            "title": "Image options", "version": 12,
+            "elements": [{
+                "id": Uuid::new_v4(), "type": "image", "start": [0, 0], "end": [120, 60],
+                "src": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+            }]
+        });
+        assert_eq!(
+            request(put_json(&format!("{path}?draft=true"), scene.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let old = scene.clone();
+        scene["version"] = json!(13);
+        assert_eq!(json_body(request(get(&current)).await).await, scene);
+        scene["elements"][0]["style"] = json!({ "edges": "rounded", "opacity": 65 });
+        scene["elements"][0]["link"] = json!("https://example.com/map");
+        scene["elements"][0]["crop"] = json!({ "size": [1, 1], "insets": [0, 0, 0, 0] });
+        assert_eq!(
+            request(put_json(&path, scene.clone())).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(request(get(&previous)).await.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            request(put_json(&path, old)).await.status(),
+            StatusCode::CONFLICT
+        );
+
+        for (field, value) in [
+            ("style", json!({ "opacity": 101 })),
+            ("link", json!("javascript:alert(1)")),
+            ("crop", json!({ "size": [1, 1], "insets": [0, 0, 1, 0] })),
+        ] {
+            let mut invalid = scene.clone();
+            invalid["elements"][0][field] = value;
+            assert_eq!(
+                request(put_json(&path, invalid)).await.status(),
+                StatusCode::BAD_REQUEST,
+                "invalid {field}"
+            );
+        }
+        assert_eq!(json_body(request(get(&current)).await).await, scene);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn private_routes_ask_for_a_password() {
         let (app, directory) = test_app(Some("a password long enough")).await;
 
@@ -4357,6 +4507,159 @@ mod tests {
         assert_eq!(storage["documents"], 0);
         assert_eq!(storage["spaces"].as_array().unwrap().len(), 1);
         assert!(storage.get("imported_documents").is_none());
+        fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reloading_a_space_adds_markdown_written_outside_grapho() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root) = test_app(None).await;
+        let folder = root.join("notes");
+        fs::create_dir(&folder).await.unwrap();
+        fs::write(folder.join("Existing.md"), "Existing note.\n")
+            .await
+            .unwrap();
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let created = json_body(
+            request(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Notes", "folder": folder, "import_markdown": true }),
+            ))
+            .await,
+        )
+        .await;
+        let space = created["spaces"][0]["id"].as_str().unwrap().to_owned();
+        let reload = format!("/api/storage/spaces/{space}/reload");
+
+        fs::write(folder.join("Later.md"), "# Later\n\nAdded by hand.\n")
+            .await
+            .unwrap();
+        fs::write(folder.join("Readme.txt"), "Not Markdown.")
+            .await
+            .unwrap();
+        fs::write(folder.join("Invalid.md"), [0xff]).await.unwrap();
+        let answer = json_body(request(post_json(&reload, json!({}))).await).await;
+        let added = answer["added"].as_array().unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0]["title"], "Later");
+        assert_eq!(added[0]["space_id"], json!(space));
+        assert!(added[0]["preview"].as_str().unwrap().contains("Later"));
+        let problems = answer["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].as_str().unwrap().contains("Invalid.md"));
+
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["documents"].as_array().unwrap().len(), 2);
+
+        // An indexed file is that document's body, not a new document.
+        let again = json_body(request(post_json(&reload, json!({}))).await).await;
+        assert_eq!(again["added"], json!([]));
+
+        // Only a Space with its own folder can be reloaded or watched.
+        let main =
+            json_body(request(post_json("/api/storage/spaces", json!({ "name": "Main" }))).await)
+                .await;
+        let main_id = main["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|space| space["name"] == "Main")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let response = request(post_json(
+            &format!("/api/storage/spaces/{main_id}/reload"),
+            json!({}),
+        ))
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(json_body(response).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("main data folder"));
+        let response = request(put_json(
+            &format!("/api/storage/spaces/{main_id}/watch"),
+            json!({ "watch": true }),
+        ))
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_watched_space_checks_for_new_markdown_on_library_loads() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root, store) = test_app_with_store(None, Drive::new()).await;
+        let folder = root.join("notes");
+        fs::create_dir(&folder).await.unwrap();
+        fs::write(folder.join("Existing.md"), "Existing note.\n")
+            .await
+            .unwrap();
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let created = json_body(
+            request(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Notes", "folder": folder, "import_markdown": true }),
+            ))
+            .await,
+        )
+        .await;
+        let space = created["spaces"][0]["id"].as_str().unwrap().to_owned();
+        let id: Uuid = space.parse().unwrap();
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["spaces"][0]["watch"], json!(false));
+        assert_eq!(listing["spaces"][0]["reloadable"], json!(true));
+
+        let watching = format!("/api/storage/spaces/{space}/watch");
+        let answer = json_body(request(put_json(&watching, json!({ "watch": true }))).await).await;
+        assert_eq!(answer["watch"], json!(true));
+
+        // The next library load checks the folder, without a second request.
+        fs::write(folder.join("Later.md"), "Written outside Grapho.\n")
+            .await
+            .unwrap();
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+
+        // Page loads inside the interval do not read the folder again.
+        fs::write(folder.join("Too soon.md"), "Too soon.\n")
+            .await
+            .unwrap();
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["documents"].as_array().unwrap().len(), 2);
+
+        // Once the interval has passed, the next load checks again.
+        store.forget_watch_clock(id).await;
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["documents"].as_array().unwrap().len(), 3);
+
+        // The switch and the adopted documents survive a restart.
+        let (restarted, _) = test_app_for_directory(&root, None, Drive::new()).await;
+        let request = |request| async { restarted.clone().oneshot(request).await.unwrap() };
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["documents"].as_array().unwrap().len(), 3);
+        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+
+        // Editing the Space keeps the folder check.
+        let edited = json_body(
+            request(put_json(
+                &format!("/api/storage/spaces/{space}"),
+                json!({ "name": "Journal", "folder": folder }),
+            ))
+            .await,
+        )
+        .await;
+        assert_eq!(edited["spaces"][0]["name"], "Journal");
+        let listing = json_body(request(get("/api/documents")).await).await;
+        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+
         fs::remove_dir_all(root).await.unwrap();
     }
 

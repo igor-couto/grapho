@@ -849,13 +849,17 @@ function bindEvents() {
     if (!els.spellingMenu.contains(event.target)) spelling.close(false);
     if (!els.headingMenu.contains(event.target)) closeHeadingMenu();
   });
+  let rightAltAlone = false;
   els.docInput.addEventListener("keydown", (event) => {
+    // Wait for release so AltGr can still be used to type a character.
+    if (event.code !== "AltRight") {
+      rightAltAlone = false;
+    } else if (!event.repeat) {
+      rightAltAlone = !event.isComposing && !editor.composing && !event.shiftKey && !event.metaKey &&
+        (!event.ctrlKey || event.key === "AltGraph" || event.getModifierState("AltGraph"));
+    }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-      const { focus } = editor.getSelection();
-      if (openTextContextMenu(focus.block, els.docInput.getBoundingClientRect(), editor.view.spellingAtCaret(focus))) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
+      openCaretContextMenu(event);
     }
     if (event.key === "Tab" && !event.shiftKey && !els.linkPopover.hidden) {
       event.preventDefault();
@@ -863,6 +867,14 @@ function bindEvents() {
       els.linkOpen.focus({ preventScroll: true });
     }
   }, true);
+  els.docInput.addEventListener("keyup", (event) => {
+    if (event.code !== "AltRight") return;
+    const openMenu = rightAltAlone;
+    rightAltAlone = false;
+    if (openMenu) openCaretContextMenu(event);
+  });
+  els.docInput.addEventListener("blur", () => { rightAltAlone = false; });
+  window.addEventListener("blur", () => { rightAltAlone = false; });
   els.linkInput.addEventListener("input", handleLinkInput);
   els.linkInput.addEventListener("keydown", handleLinkInputKeydown);
   els.linkResultsList.addEventListener("mousedown", (event) => event.preventDefault());
@@ -2954,8 +2966,24 @@ function handleDocumentMenuAction(event) {
 }
 
 /* --------------------------------------------------------------------------
-   Heading context menu
+   Document context menus
    -------------------------------------------------------------------------- */
+
+function openCaretContextMenu(event) {
+  if (!state.loaded || event.isComposing || editor.composing || editor.imageDrag || editor.imageResize) return;
+  const { focus, collapsed } = editor.getSelection();
+  const entry = collapsed ? editor.entryFor(focus.block) : null;
+  if (entry?.image) {
+    openImageMenu(entry);
+  } else {
+    // An explicit request can show suggestions for the word just typed, whose
+    // underline is otherwise hidden until the caret moves on.
+    editor.view.setSpellingCaret(null);
+    if (!openTextContextMenu(focus.block, els.docInput.getBoundingClientRect(), editor.view.spellingAtCaret(focus))) return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
 
 function openTextContextMenu(blockIndex, rect, misspelling) {
   if (!state.loaded || editor.composing) return false;

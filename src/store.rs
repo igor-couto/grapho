@@ -4,13 +4,13 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ammonia::Builder;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -428,6 +428,9 @@ impl RelocateError {
 /// a personal, single-user library, while keeping the data portable.
 pub struct Store {
     state: RwLock<State>,
+    /// Checks of watched Space folders run one at a time, so a burst of page
+    /// loads cannot read the same folders at once.
+    watch_lock: Mutex<()>,
 }
 
 /// The folder and the documents it holds move together: relocating has to swap
@@ -438,6 +441,9 @@ struct State {
     index: LibraryIndex,
     extensions: BTreeSet<String>,
     unavailable_spaces: HashSet<Uuid>,
+    /// When each watched Space's folder was last checked for new Markdown.
+    /// In memory only: a restart checks every watched folder once more.
+    last_watch: HashMap<Uuid, Instant>,
 }
 
 impl Store {
@@ -526,7 +532,9 @@ impl Store {
                 index,
                 extensions,
                 unavailable_spaces,
+                last_watch: HashMap::new(),
             }),
+            watch_lock: Mutex::new(()),
         })
     }
 
@@ -728,6 +736,13 @@ impl Store {
         self.state.read().await.active_document(id).cloned()
     }
 
+    /// Test hook: make the next watched-folder check due again without waiting
+    /// out the interval.
+    #[cfg(test)]
+    pub(crate) async fn forget_watch_clock(&self, id: Uuid) {
+        self.state.write().await.last_watch.remove(&id);
+    }
+
     pub async fn open(&self, id: Uuid) -> Result<Option<Document>, StoreError> {
         let (folder, mut metadata) = {
             let state = self.state.read().await;
@@ -829,6 +844,7 @@ impl Store {
         // restored copy use its own folder until the owner chooses new paths.
         for space in index.spaces.values_mut() {
             space.folder = None;
+            space.watch = false;
         }
         index
             .documents
@@ -3973,6 +3989,7 @@ mod tests {
                 Space {
                     name: "Sketches".to_owned(),
                     folder: Some(folder.clone()),
+                    watch: false,
                 },
                 false,
             )
@@ -4053,6 +4070,7 @@ mod tests {
                 Space {
                     name: "Work".to_owned(),
                     folder: Some(folder.clone()),
+                    watch: false,
                 },
                 false,
             )
@@ -4121,6 +4139,7 @@ mod tests {
                 Space {
                     name: "Work".into(),
                     folder: Some(folder.clone()),
+                    watch: false,
                 },
                 false,
             )

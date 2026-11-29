@@ -84,13 +84,20 @@ fresh checkout if you want them next to the source.
 Open **Storage** from the library's menu to manage folders and backups.
 Under **Spaces**, create a named group and optionally give it its own folder
 for Markdown and images. Existing documents are in **General**. Pick a Space
-in the library to browse, search, and write in it. Use **Move to Space** in a
-document's menu to change its group while keeping its link.
+in the library to browse and search it, and choose the Space for a new page in
+the **New Document** picker. That picker starts with the Space the library is
+showing. Use **Move to Space** in a document's menu to change its group while
+keeping its link.
 
 When creating a Space, choose an existing folder and check **Import existing
 Markdown files** to add its UTF-8 `.md` files. Grapho uses the filenames as
 titles and edits the original files in place. Import reads the selected folder
-only. Images linked from other files need to be added through the editor.
+only. Later, with that Space selected in the library, the library menu's
+**Reload Space** adds Markdown files you put in the folder since. **Check for
+new files** in the same menu does that automatically when the library opens,
+at most about once a minute. A file whose name the index already knows is left
+alone; a file Grapho cannot read or name portably is reported and skipped.
+Images linked from other files need to be added through the editor.
 
 Enable **Boards** under **Extensions** in the library menu. **New Document**
 then offers **Document** or **Board**. Click the board title to rename it.
@@ -116,6 +123,7 @@ or write text. Select an object to move it, or use the eraser to remove it.
 Paste an image, drag an image file onto the canvas, or use **Add image** to
 embed a picture at its original dimensions and quality. The saved drawing,
 including its embedded images, must fit within 24 MiB.
+Select an image to change its corners, opacity, layer, link, or crop.
 Choose **Background** under **More actions** to set the pattern and colors for
 that drawing.
 Drawings autosave to files such as `Workshop sketch.drawing.json`. Older

@@ -1,10 +1,9 @@
 import {
   drawingTextLayout, elementBounds, hitTest, hitsSegment, moveElement, renderElement, resizeElement,
-  selectionHandles, simulatedPencilPressure, updatePencilStroke,
+  selectionHandles, simulatedPencilPressure, updatePencilStroke, DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
 } from "./draw-geometry.js";
 
 const BASE_SIZE = 1000;
-const MAX_COORDINATE = 65535;
 const MIN_COORDINATE = -MAX_COORDINATE;
 const SCENE_BOUNDS = { left: MIN_COORDINATE, top: MIN_COORDINATE, right: MAX_COORDINATE, bottom: MAX_COORDINATE };
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));

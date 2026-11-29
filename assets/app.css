@@ -1049,6 +1049,20 @@ html[data-theme="dark"] .new-document-button:hover {
   color: currentColor;
 }
 
+/* A menu checkbox: the check appears only when the switch is on. */
+.menu-toggle .menu-check {
+  visibility: hidden;
+}
+
+.menu-toggle[aria-checked="true"] {
+  color: var(--accent);
+}
+
+.menu-toggle[aria-checked="true"] .menu-check {
+  visibility: visible;
+  color: currentColor;
+}
+
 .menu-item-danger {
   color: var(--danger);
 }
@@ -3412,6 +3426,52 @@ html[data-theme="dark"] .toast.is-error {
   accent-color: var(--accent);
 }
 
+.drawing-image-link-actions {
+  flex-wrap: wrap;
+}
+
+#drawingImageCropDialog .modal-panel {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+
+.drawing-crop-preview {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 16px auto;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.drawing-crop-preview img {
+  display: block;
+  max-height: 32dvh;
+}
+
+.drawing-crop-selection {
+  position: absolute;
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 50%);
+  pointer-events: none;
+}
+
+.drawing-crop-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.drawing-crop-fields .field {
+  margin-top: 0;
+}
+
 @media (max-width: 640px) {
   .drawing-style-toggle {
     width: 44px;
@@ -3824,13 +3884,23 @@ html[data-theme="dark"] .toast.is-error {
   font: 1rem/1.65 var(--font-mono);
 }
 
+/* The card editor is the board's writing surface, so it is wider than the
+   app's other modals and its description field grows with the viewport instead
+   of staying five rows tall. The panel scrolls on short screens rather than
+   spilling past the viewport. */
 .board-item-dialog {
-  width: min(600px, calc(100vw - 32px));
+  width: min(760px, calc(100vw - 32px));
+}
+
+.board-item-dialog .modal-panel {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 #boardCardDescription {
   width: 100%;
-  min-height: 76px;
+  min-height: clamp(200px, 42dvh, 480px);
   padding: 10px 12px;
   resize: vertical;
   border: 1px solid var(--line);

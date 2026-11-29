@@ -108,7 +108,7 @@
       </svg>
       <textarea class="drawing-text-editor" id="drawingTextEditor" aria-label="Drawing text" wrap="off" spellcheck="false" hidden></textarea>
       <aside class="drawing-style-panel" id="drawingStylePanel" aria-label="Shape style" hidden>
-        <fieldset>
+        <fieldset id="drawingStyleStroke">
           <legend>Stroke</legend>
           <div class="drawing-style-options" data-shape-style="stroke"></div>
         </fieldset>
@@ -168,6 +168,23 @@
           <legend>Layers</legend>
           <div class="drawing-style-options" data-shape-style="layers"></div>
         </fieldset>
+        <fieldset id="drawingImageActions" hidden>
+          <legend>Actions</legend>
+          <div class="drawing-style-options">
+            <button class="drawing-style-choice" type="button" data-image-action="duplicate" aria-label="Duplicate image" title="Duplicate image">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M6 16a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/></svg>
+            </button>
+            <button class="drawing-style-choice" type="button" data-image-action="delete" aria-label="Delete image" title="Delete image">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5"/></svg>
+            </button>
+            <button class="drawing-style-choice" type="button" data-image-action="link" aria-label="Link image" title="Link image" aria-haspopup="dialog" aria-controls="drawingImageLinkDialog">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m10 14 4-4m-5 7-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2-4 2-2a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0"/></svg>
+            </button>
+            <button class="drawing-style-choice" type="button" data-image-action="crop" aria-label="Crop image" title="Crop image" aria-haspopup="dialog" aria-controls="drawingImageCropDialog">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg>
+            </button>
+          </div>
+        </fieldset>
       </aside>
     </div>
   </main>
@@ -202,6 +219,44 @@
         <span class="modal-actions-spacer"></span>
         <button class="button button-quiet" id="drawingBackgroundCancel" type="button">Cancel</button>
         <button class="button button-primary" type="submit">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="modal modal-small" id="drawingImageLinkDialog" aria-labelledby="drawingImageLinkTitle">
+    <form class="modal-panel" method="dialog">
+      <h2 id="drawingImageLinkTitle">Image link</h2>
+      <label class="field">
+        <span>Web address</span>
+        <input type="url" name="link" placeholder="https://example.com" maxlength="2048" autofocus>
+      </label>
+      <div class="modal-actions drawing-image-link-actions">
+        <a class="button button-quiet" id="drawingImageOpenLink" target="_blank" rel="noopener noreferrer" hidden>Open link</a>
+        <button class="button button-quiet" id="drawingImageRemoveLink" type="button" hidden>Remove</button>
+        <button class="button button-quiet" type="button" data-cancel>Cancel</button>
+        <button class="button button-primary" type="submit">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="modal" id="drawingImageCropDialog" aria-labelledby="drawingImageCropTitle">
+    <form class="modal-panel" method="dialog">
+      <h2 id="drawingImageCropTitle">Crop image</h2>
+      <div class="drawing-crop-preview" id="drawingCropPreview" hidden>
+        <img alt="Crop preview" draggable="false">
+        <span class="drawing-crop-selection" aria-hidden="true"></span>
+      </div>
+      <fieldset class="drawing-crop-fields" disabled>
+        <legend>Trim from each edge (px)</legend>
+        <label class="field"><span>Left</span><input type="number" min="0" step="1" required></label>
+        <label class="field"><span>Top</span><input type="number" min="0" step="1" required></label>
+        <label class="field"><span>Right</span><input type="number" min="0" step="1" required></label>
+        <label class="field"><span>Bottom</span><input type="number" min="0" step="1" required></label>
+      </fieldset>
+      <p class="field-error" id="drawingCropError" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button class="button button-quiet" id="drawingCropReset" type="button" disabled>Reset crop</button>
+        <span class="modal-actions-spacer"></span>
+        <button class="button button-quiet" type="button" data-cancel>Cancel</button>
+        <button class="button button-primary" type="submit" disabled>Apply</button>
       </div>
     </form>
   </dialog>

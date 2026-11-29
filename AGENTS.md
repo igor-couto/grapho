@@ -141,6 +141,17 @@ Creating a Space can opt into importing the folder's existing Markdown. Read
 regular top-level `.md` files using the usual Markdown parser and sanitizer,
 keep the filenames and bodies, and commit all document entries with the Space
 in one metadata write. Queue their IDs as one batch for the backup worker.
+A Space with its own folder can adopt Markdown added to it later. The library
+menu's **Reload Space** adds top-level `.md` files whose names the index does
+not know; a name the index has is that document's body and is left alone. A
+file that cannot be read or named portably is reported by the manual reload and
+skipped by an automatic check. The same menu carries a **Check for new files**
+switch, stored on the Space in `metadata.json`: while it is on, the library
+listing reads that folder at most once a minute and adopts new files. That
+interval is in-memory bookkeeping, not a watcher: no timer, thread, or polling
+loop, and a burst of page loads reads each folder once. Adopted files go
+through the usual index commit and backup batch; backups omit the switch with
+the machine-specific folder paths.
 
 For indexed Markdown in a dedicated Space folder, the body on disk is current.
 Opening a document reads its file. A listing uses the file's modified timestamp
@@ -148,7 +159,9 @@ and can show cached previews. Search checks the file's timestamp and size
 before reusing parsed text. Editors receive a revision derived from the exact
 Markdown bytes and send it back with each body save. A stale revision pauses
 autosave and leaves the browser's edits available for download. Check the bytes
-again just before replacing the body. There is no watcher or background refresh.
+again just before replacing the body. No file watcher runs in the background;
+the only folder Grapho re-reads on its own is a watched Space folder, and only
+when the library listing loads.
 
 The default data directory is per-user, not the working directory:
 `$XDG_DATA_HOME/grapho` or `~/.local/share/grapho` on Linux,
@@ -236,7 +249,12 @@ Grapho server. `assets/extensions.js` reads `GET /api/extensions` and writes
 `PUT /api/extensions`, and the store keeps the enabled names in a small
 `extensions.json` beside `metadata.json`, so every browser that signs in sees the
 same switches, the next start keeps them, and moving the data folder carries
-them. New Document shows a type picker when a document extension is enabled.
+them. New Document shows a picker when a document extension is enabled or a
+named Space exists: it chooses the document type and the Space the draft is
+created in. The Space choice starts with the Space the library is filtered to,
+or General when the library shows all documents, and the type links carry it as
+`?space=` into the document, board, or drawing page. Without either reason to
+ask, New Document stays a direct link into a General document.
 Boards use the ordinary document ID, filename, Space, and backup paths, with a
 board flag in the index. Board saves keep the source Markdown verbatim and
 derive a sanitized HTML projection for library previews and search. The board
@@ -270,7 +288,9 @@ request is limited to 24 MiB.
 Version 10 allows signed coordinates so the area exposed by panning is drawable.
 Version 11 stores the canvas pattern. Drawings without a background field use
 dots. Version 12 stores optional background and pattern colors. Each omitted
-color uses the current theme. The drawing page requests `?scene=true&version=12`
+color uses the current theme. Version 13 adds image corners, opacity, links,
+and crop insets in source pixels. Cropping clips the embedded image without
+rewriting its bitmap. The drawing page requests `?scene=true&version=13`
 and fits the saved scene on opening. Middle-button dragging and horizontal
 scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
@@ -326,7 +346,11 @@ Deleted documents stay out of the library, search, editor, and mirrors. The
 library menu opens Recently deleted, which loads a title and deletion date
 for each deleted document on demand. Restoring clears the timestamp and queues
 the original document for mirroring again. Grapho keeps deleted documents until
-they are restored, and Storage includes their bytes in space used.
+they are restored, and Storage includes their bytes in space used. When the
+library is filtered to a Space with its own folder, the same menu also offers
+Reload Space and the Check for new files switch; both are hidden for General,
+for a Space that uses the main folder, and for a Space whose folder is
+unavailable.
 
 While the listing is in flight the home page shows placeholder rows or cards.
 `index.html` ships a few so the very first paint is not an empty library;
@@ -648,9 +672,11 @@ hidden while the ghost stands in.
   embedded dictionary only after there is text to check. After a pause in
   typing, it checks new or changed blocks and drops results for replaced blocks.
   The view paints spelling marks
-  from the selection geometry. Right-click, tap, or Shift+F10 at a marked word
-  opens suggestions. Corrections preserve inline formatting and use ordinary
-  undo. Add to dictionary saves a word in `spelling-words.json` in the data
+  from the selection geometry. Right-click, tap, or a keyboard context menu
+  at a misspelled word opens suggestions. A standalone Right Alt tap opens
+  the context menu at the caret on release, so AltGr chords still type normally.
+  Corrections preserve inline formatting and use ordinary undo.
+  Add to dictionary saves a word in `spelling-words.json` in the data
   folder through the protected `/api/spelling/words` endpoint, in the list for
   the document's Space (General when it has none). The editor passes the
   document's Space and loads that list when starting spellcheck, so a word is
@@ -761,6 +787,10 @@ These should not be casually changed:
   `nextPath()`); do not turn it into an open redirect.
 - Writes go through the temporary-file-and-replace path in `store.rs`. Do not
   introduce a database or write directly to a live document file.
+- Space folder checks are on-demand only: the library listing calls
+  `Store::refresh_watched_spaces`, which reads each watched folder at most once
+  per `WATCH_INTERVAL`; a manual reload may run any time. There is no timer,
+  watcher, or background task, and a filename the index knows is never re-added.
 - Extension switches are server state, not browser state: enabled extensions
   live in `extensions.json` in the data folder and change only through
   `/api/extensions`. Never keep them in `localStorage` or in a session. The

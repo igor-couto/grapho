@@ -1,10 +1,11 @@
 import { createDrawingTools } from "./draw-tools.js";
 import { createDrawingStyle } from "./draw-style.js";
+import { createDrawingImageActions } from "./draw-image.js";
 import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 
 const DEFAULT_TITLE = "Untitled drawing";
 const DEFAULT_BACKGROUND = { pattern: "dots", color: null, patternColor: null };
-const SCENE_VERSION = 12;
+const SCENE_VERSION = 13;
 const MAX_DRAWING_REQUEST = 24 * 1024 * 1024; // Match the API body limit.
 const HISTORY_LIMIT = 100;
 const library = document.getElementById("drawingLibraryLink");
@@ -75,6 +76,11 @@ const shapeStyle = createDrawingStyle({
   updatePreview: tools.paintLinePreview,
   getEditingText: tools.getEditingText,
   setEditingTextStyle: tools.setEditingTextStyle,
+  onImageAction: createDrawingImageActions({
+    duplicate: tools.duplicateSelection,
+    remove: tools.removeSelection,
+    replace: image => commitEdit(elements.map(element => element.id === image.id ? image : element)),
+  }),
 });
 
 titleInput.addEventListener("input", () => {

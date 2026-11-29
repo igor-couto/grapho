@@ -4791,7 +4791,8 @@ async function checkBoards(cdp, base, dataDir) {
 
   await cdp.send("Page.navigate", { url: libraryUrl });
   await waitForPage(cdp, libraryUrl, PAGE_TIMEOUT_MS);
-  check("New Document starts with a direct link", await evaluate(cdp, `!document.getElementById("newDocument").hasAttribute("aria-haspopup")`));
+  check("New Document opens a Space picker while a Space exists", await waitForExpression(cdp,
+    `document.getElementById("newDocument")?.getAttribute("aria-haspopup") === "dialog"`, PAGE_TIMEOUT_MS));
   await evaluate(cdp, `(() => {
     document.getElementById("libraryMenuButton").click();
     document.getElementById("extensionsButton").click();
@@ -4845,9 +4846,12 @@ async function checkBoards(cdp, base, dataDir) {
     (column) => column.querySelector("h2").nextElementSibling.matches(".board-add-card"),
   )`));
   await evaluate(cdp, `document.querySelector(".board-add-card").click()`);
-  check("the wider card form has no placement fields", await evaluate(cdp, `(() => {
+  check("the card form is wider and its description taller, with no placement fields", await evaluate(cdp, `(() => {
     const form = document.getElementById("boardItemForm");
-    return form.getBoundingClientRect().width >= 580 && !form.querySelector("select");
+    const description = document.getElementById("boardCardDescription");
+    return form.getBoundingClientRect().width >= 740
+      && description.getBoundingClientRect().height >= 300
+      && !form.querySelector("select");
   })()`));
   await evaluate(cdp, `document.getElementById("boardItemCancel").click()`);
   check("the columns are centered and fill the available page height", await evaluate(cdp, `(() => {
@@ -5113,7 +5117,15 @@ async function checkBoards(cdp, base, dataDir) {
     document.getElementById("extensionsButton").click();
     document.querySelector('[data-extension="boards"]').click();
   })()`);
-  check("disabling Boards restores direct document creation", await evaluate(cdp, `!document.getElementById("newDocument").hasAttribute("aria-haspopup")`));
+  await evaluate(cdp, `document.querySelector('#extensionsDialog button[type="submit"]').click()`);
+  await evaluate(cdp, `document.getElementById("newDocument").click()`);
+  check("turning Boards off removes it from the New Document picker", await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("newDocumentDialog");
+    const boardOption = document.querySelector('#documentTypeOptions a[data-document-extension="boards"]');
+    const result = dialog.open && boardOption.hidden;
+    dialog.close();
+    return result;
+  })()`));
   check("Convert to board disappears when Boards is off", await evaluate(cdp, `(() => {
     const card = document.querySelector('[data-document-id="${convertFixtures.plainId}"]');
     return Boolean(card) && card.querySelector(".card-board").hidden;
@@ -5197,7 +5209,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=12").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=13").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
   await openBackground();
@@ -5252,7 +5264,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 12);
+  equal("the drawing file has the current scene version", disk.version, 13);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5357,7 +5369,15 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
     document.getElementById("extensionsButton").click();
     document.querySelector('[data-extension="draw"]').click();
   })()`);
-  check("turning off Draw hides the creation option", await evaluate(cdp, `!document.getElementById("newDocument").hasAttribute("aria-haspopup")`));
+  await evaluate(cdp, `document.querySelector('#extensionsDialog button[type="submit"]').click()`);
+  await evaluate(cdp, `document.getElementById("newDocument").click()`);
+  check("turning Draw off removes it from the New Document picker", await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("newDocumentDialog");
+    const drawOption = document.querySelector('#documentTypeOptions a[data-document-extension="draw"]');
+    const result = dialog.open && drawOption.hidden;
+    dialog.close();
+    return result;
+  })()`));
   await cdp.send("Page.navigate", { url: drawingUrl });
   await waitForExpression(cdp, `${saved} && ${pathCount} === 2`, PAGE_TIMEOUT_MS);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -5861,6 +5881,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   check("undo removes an inserted image", !(await savedElements()).some(item => item.id === inserted.id));
   await pressKey("Z", "KeyZ", 90, 10);
   check("redo restores the same image", (await savedElements()).some(item => item.id === inserted.id && item.src === photo));
+  await evaluate(cdp, `if (!document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
   const center = inserted.start.map((value, i) => (value + inserted.end[i]) / 2);
   await gesture(center, [center[0] + 25, center[1] + 40]);
   const movedImage = (await savedElements()).at(-1);
@@ -6022,6 +6043,71 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   })()`);
   check("reloading the drawing preserves the pasted image bytes and dimensions",
     reopened.src === paste.src && reopened.width === screenshotWidth && reopened.height === screenshotHeight);
+
+  const imageCenter = copy.start.map((value, index) => (value + copy.end[index]) / 2);
+  await gesture(imageCenter);
+  check("clicking an image shows Edges, Opacity, Layers and the four image actions", await evaluate(cdp, `(() => {
+    const panel = document.getElementById("drawingStylePanel");
+    const actions = document.getElementById("drawingImageActions");
+    return !panel.hidden && !document.getElementById("drawingStyleEdges").hidden
+      && !document.getElementById("drawingStyleLayers").hidden && !actions.hidden
+      && document.getElementById("drawingStyleStroke").hidden && !document.getElementById("drawingStyleOpacity").closest("[hidden]")
+      && [...actions.querySelectorAll("button")].map(button => button.dataset.imageAction).join() === "duplicate,delete,link,crop";
+  })()`));
+  const imageAction = action => evaluate(cdp, `document.querySelector('[data-image-action="${action}"]').click()`);
+  await styleButton("edges", "Rounded corners");
+  await evaluate(cdp, `(() => {
+    const slider = document.getElementById("drawingStyleOpacity");
+    slider.value = 65;
+    slider.dispatchEvent(new Event("input"));
+    slider.dispatchEvent(new Event("change"));
+  })()`);
+  await imageAction("link");
+  await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("drawingImageLinkDialog");
+    dialog.querySelector("input").value = "https://example.com/map";
+    dialog.querySelector('[type="submit"]').click();
+  })()`);
+  await imageAction("crop");
+  await waitForExpression(cdp, `!document.querySelector('#drawingImageCropDialog [type="submit"]').disabled`, PAGE_TIMEOUT_MS);
+  await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("drawingImageCropDialog");
+    const insets = [100, 20, 60, 10];
+    dialog.querySelectorAll('input[type="number"]').forEach((input, index) => { input.value = insets[index]; });
+    dialog.querySelector('input[type="number"]').dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector('[type="submit"]').click();
+  })()`);
+  const cropped = (await savedElements()).find(item => item.id === copy.id);
+  check("image settings persist and cropping keeps the original pixels", cropped.src === copy.src
+    && cropped.style?.edges === "rounded" && cropped.style.opacity === 65 && cropped.link === "https://example.com/map"
+    && cropped.crop?.insets.join() === "100,20,60,10" && cropped.end[0] - cropped.start[0] === screenshotWidth - 160);
+  await styleButton("layers", "Send to back");
+  equal("image layers can be reordered from the sidebar", (await savedElements())[0].id, copy.id);
+  await imageAction("duplicate");
+  const duplicate = (await savedElements()).at(-1);
+  check("Duplicate image keeps its settings", duplicate.id !== copy.id && duplicate.crop?.insets.join() === "100,20,60,10");
+  await imageAction("delete");
+  check("Delete image removes the selected duplicate only", (await savedElements()).some(item => item.id === copy.id)
+    && !(await savedElements()).some(item => item.id === duplicate.id));
+  await cdp.send("Page.reload");
+  await waitForExpression(cdp, `${saved} && ${imageCount} === 4`, PAGE_TIMEOUT_MS);
+  check("the reopened image clips its crop and rounded corners at the saved opacity", await evaluate(cdp, `(() => {
+    const image = document.querySelector('[data-element-id="${copy.id}"]');
+    const clip = image.querySelector("clipPath rect");
+    return Number(clip?.getAttribute("rx")) > 0 && Number(clip?.getAttribute("width")) === ${screenshotWidth - 160}
+      && image.getAttribute("opacity") === "0.65" && image.querySelector("image")?.hasAttribute("clip-path");
+  })()`));
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await waitForExpression(cdp, "innerWidth === 390", PAGE_TIMEOUT_MS);
+  await gesture(pasted.start.map((value, index) => (value + pasted.end[index]) / 2));
+  check("the image sidebar is reachable on a 390px screen", await evaluate(cdp, `(() => {
+    const toggle = document.getElementById("drawingStyleToggle");
+    if (toggle.hidden || toggle.getAttribute("aria-label") !== "Image options") return false;
+    toggle.click();
+    const actions = document.getElementById("drawingImageActions");
+    const bounds = actions.getBoundingClientRect();
+    return !actions.hidden && bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+  })()`));
 }
 
 async function checkSpaces(cdp, base, dataDir) {
@@ -6074,8 +6160,30 @@ async function checkSpaces(cdp, base, dataDir) {
     "Draft notes",
   );
   await evaluate(cdp, `document.getElementById("newDocument").click()`);
+  check("New Document offers the Spaces, starting with the current one", await evaluate(cdp, `(() => {
+    const dialog = document.getElementById("newDocumentDialog");
+    const field = document.getElementById("newDocumentSpaceField");
+    const picker = document.getElementById("newDocumentSpace");
+    return dialog.open && !field.hidden && picker.value === ${JSON.stringify(space)}
+      && Array.from(picker.options, (option) => option.textContent.trim()).join(", ") === "General, Work";
+  })()`));
+  await evaluate(cdp, `(() => {
+    const picker = document.getElementById("newDocumentSpace");
+    picker.value = "general";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  check("choosing a Space retargets the type links", await evaluate(cdp, `[...document.querySelectorAll("#documentTypeOptions a")].every(
+    (link) => new URL(link.href).searchParams.get("space") === "general")`));
+  await evaluate(cdp, `(() => {
+    const picker = document.getElementById("newDocumentSpace");
+    picker.value = ${JSON.stringify(space)};
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    [...document.querySelectorAll("#documentTypeOptions a")]
+      .find((link) => new URL(link.href).pathname === "/doc/new").click();
+  })()`);
   await waitForPage(cdp, base + "/doc/new/", PAGE_TIMEOUT_MS);
   await waitForEditor(cdp, PAGE_TIMEOUT_MS);
+  equal("the picker sends the draft to the selected Space", await evaluate(cdp, `new URLSearchParams(location.search).get("space")`), space);
   const id = await evaluate(cdp, `location.pathname.split("/").pop()`);
   await evaluate(cdp, `(() => {
     const title = document.getElementById("documentTitle");
@@ -6190,6 +6298,102 @@ async function checkSpaces(cdp, base, dataDir) {
     { capture: true, once: true })`);
   await cdp.send("Emulation.clearDeviceMetricsOverride");
   await checkBoardFileConflict(cdp, base, folder, space);
+
+  // A Space picked in the dialog wins over the library's filter: the draft URL
+  // carries it, the file lands in that Space's folder, and the library returns
+  // to it afterwards.
+  await cdp.send("Page.navigate", { url: base + "/?space=general" });
+  await waitForExpression(cdp, `document.getElementById("librarySpace")?.value === "general"`, PAGE_TIMEOUT_MS);
+  await evaluate(cdp, `document.getElementById("newDocument").click()`);
+  await evaluate(cdp, `(() => {
+    const picker = document.getElementById("newDocumentSpace");
+    picker.value = ${JSON.stringify(space)};
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    [...document.querySelectorAll("#documentTypeOptions a")]
+      .find((link) => new URL(link.href).pathname === "/doc/new").click();
+  })()`);
+  await waitForPage(cdp, base + "/doc/new/", PAGE_TIMEOUT_MS);
+  await waitForEditor(cdp, PAGE_TIMEOUT_MS);
+  equal("the picker chooses the draft's Space", await evaluate(cdp, `new URLSearchParams(location.search).get("space")`), space);
+  const pickedId = await evaluate(cdp, `location.pathname.split("/").pop()`);
+  await evaluate(cdp, `(() => {
+    const title = document.getElementById("documentTitle");
+    title.value = "Picked Space document";
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+    document.getElementById("backToLibrary").click();
+  })()`);
+  await waitForExpression(cdp, `location.pathname === "/" && document.querySelector('[data-document-id="${pickedId}"]')`, PAGE_TIMEOUT_MS);
+  equal("the chosen Space receives the draft", await readFile(path.join(folder, "Picked Space document.md"), "utf8"), "");
+  equal("the library returns to the chosen Space", await evaluate(cdp, `document.getElementById("librarySpace").value`), space);
+
+  // Reload Space adopts Markdown files dropped into the Space folder later. The
+  // library menu only offers it for a Space with its own folder, and only for
+  // the Space the library is filtered to.
+  async function libraryMenuOpen() {
+    return evaluate(cdp, `!document.getElementById("libraryMenu").hidden`);
+  }
+  async function openLibraryMenu() {
+    if (!(await libraryMenuOpen())) {
+      await evaluate(cdp, `document.getElementById("libraryMenuButton").click()`);
+    }
+  }
+  async function closeLibraryMenu() {
+    if (await libraryMenuOpen()) {
+      await evaluate(cdp, `document.getElementById("libraryMenuButton").click()`);
+    }
+  }
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  await writeFile(path.join(folder, "Late arrival.md"), "# Late arrival\n\nAdded outside Grapho.\n");
+  await openLibraryMenu();
+  check("the library menu offers Reload Space and the folder check", await evaluate(cdp, `(() => {
+    const reload = document.getElementById("reloadSpace");
+    const watch = document.getElementById("watchSpace");
+    return !reload.hidden && !watch.hidden && !document.getElementById("spaceLabel").hidden
+      && watch.getAttribute("aria-checked") === "false"
+      && document.documentElement.scrollWidth <= innerWidth + 1;
+  })()`));
+  await evaluate(cdp, `document.getElementById("reloadSpace").click()`);
+  check("Reload Space adopts the Markdown added to the folder", await waitForExpression(cdp,
+    `Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Late arrival")`, PAGE_TIMEOUT_MS));
+  check("Reload Space says what it added", await waitForExpression(cdp,
+    `document.getElementById("toast").textContent.includes("Added 1 document")`, PAGE_TIMEOUT_MS));
+
+  await openLibraryMenu();
+  await evaluate(cdp, `document.getElementById("watchSpace").click()`);
+  check("turning the folder check on adopts what is already there and says so", await waitForExpression(cdp,
+    `document.getElementById("toast").textContent.includes("Checking this Space when the library opens.")`, PAGE_TIMEOUT_MS));
+  await openLibraryMenu();
+  check("the folder check is remembered for the Space", await evaluate(cdp,
+    `document.getElementById("watchSpace").getAttribute("aria-checked") === "true"`));
+  await closeLibraryMenu();
+
+  // A library load inside the interval leaves a newer file alone; the manual
+  // Reload Space is the way to look before the interval passes.
+  await writeFile(path.join(folder, "Second arrival.md"), "# Second arrival\n\nWaited for a later check.\n");
+  await cdp.send("Page.navigate", { url: base + "/?space=" + space });
+  await waitForExpression(cdp, `document.getElementById("librarySpace")?.value === ${JSON.stringify(space)}
+    && document.getElementById("librarySpace").disabled === false`, PAGE_TIMEOUT_MS);
+  check("a page load inside the interval does not read the folder again", await evaluate(cdp,
+    `!Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Second arrival")`));
+  await openLibraryMenu();
+  await evaluate(cdp, `document.getElementById("reloadSpace").click()`);
+  check("Reload Space still finds what the automatic check skipped", await waitForExpression(cdp,
+    `Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Second arrival")`, PAGE_TIMEOUT_MS));
+
+  await openLibraryMenu();
+  check("turning the folder check off is offered", await evaluate(cdp,
+    `document.getElementById("watchSpace").getAttribute("aria-checked") === "true"`));
+  await evaluate(cdp, `document.getElementById("watchSpace").click()`);
+  check("turning the folder check off says so", await waitForExpression(cdp,
+    `document.getElementById("toast").textContent.includes("Stopped checking")`, PAGE_TIMEOUT_MS));
+  await cdp.send("Emulation.clearDeviceMetricsOverride");
+
+  await evaluate(cdp, `fetch("/api/documents/${pickedId}", { method: "DELETE" })`);
 }
 
 async function checkBoardFileConflict(cdp, base, folder, space) {
@@ -6321,23 +6525,52 @@ async function checkSpellcheck(cdp, base, pressKey, tap) {
     `${firstLine}.textContent === "We recieve letters." && document.querySelector(${JSON.stringify(mark)}) !== null`,
   ));
 
-  await clickWord("left");
+  await pressKey("Home", "Home", 36, 2);
+  for (let i = 0; i < 4; i += 1) await pressKey("ArrowRight", "ArrowRight", 39, 0);
+  await pressKey("Alt", "AltLeft", 18, 1);
+  check("Left Alt leaves spelling suggestions closed", await evaluate(cdp, `spellingMenu.hidden`));
+
+  const rightAlt = { key: "AltGraph", code: "AltRight", windowsVirtualKeyCode: 18 };
+  await cdp.send("Input.dispatchKeyEvent", { ...rightAlt, type: "keyDown", modifiers: 3 });
+  await pressKey("Shift", "ShiftLeft", 16, 11);
+  await cdp.send("Input.dispatchKeyEvent", { ...rightAlt, type: "keyUp" });
+  check("an AltGr chord leaves spelling suggestions closed", await evaluate(cdp, `spellingMenu.hidden`));
+
+  await cdp.send("Input.dispatchKeyEvent", { ...rightAlt, type: "keyDown", modifiers: 3 });
+  check("Right Alt waits for release before opening the menu", await evaluate(cdp, `spellingMenu.hidden`));
+  await cdp.send("Input.dispatchKeyEvent", { ...rightAlt, type: "keyUp" });
+  check("tapping Right Alt opens spelling suggestions at the keyboard caret", await wait(
+    `!spellingMenu.hidden && document.activeElement.matches(${JSON.stringify(receive)})`,
+  ));
+  await pressKey("Enter", "Enter", 13, 0);
+  check("Enter applies the spelling suggestion and returns to typing", await evaluate(cdp,
+    `${firstLine}.textContent === "We receive letters." && document.activeElement.id === "docInput"`));
+  await pressKey("z", "KeyZ", 90, 2);
+  check("undo restores the misspelling after a keyboard correction", await wait(
+    `${firstLine}.textContent === "We recieve letters." && document.querySelector(${JSON.stringify(mark)}) !== null`,
+  ));
+
   await pressKey("F10", "F10", 121, 8);
   check("shift+F10 opens suggestions at the caret", await wait(`!spellingMenu.hidden`));
   await pressKey("Escape", "Escape", 27, 0);
   check("Escape dismisses suggestions and restores typing focus", await evaluate(cdp,
     `spellingMenu.hidden && document.activeElement.id === "docInput"`));
 
-  await pressKey("Home", "Home", 36, 2);
-  await cdp.send("Input.insertText", { text: "teh" });
+  await pressKey("End", "End", 35, 0);
+  await cdp.send("Input.insertText", { text: " teh" });
   check("an unfinished word stays unmarked after the spelling check", await wait(
     `${firstLine}.parentElement.querySelector(".doc-spelling-mark[hidden]") !== null`,
   ));
+  await pressKey("Alt", "AltRight", 18, 1);
+  check("Right Alt can check the word just typed without moving the caret", await wait(
+    `!spellingMenu.hidden && !!spellingMenu.querySelector('[data-replacement="the"]')`,
+  ));
+  await pressKey("Escape", "Escape", 27, 0);
   await cdp.send("Input.insertText", { text: " " });
   check("finishing the word shows both misspellings", await wait(
     `${firstLine}.parentElement.querySelectorAll(${JSON.stringify(mark)}).length === 2`,
   ));
-  for (let i = 0; i < 4; i += 1) await pressKey("Backspace", "Backspace", 8, 0);
+  for (let i = 0; i < 5; i += 1) await pressKey("Backspace", "Backspace", 8, 0);
   await pressKey("s", "KeyS", 83, 2);
 
   await evaluate(cdp, `document.querySelector("#documentTitle").focus()`);

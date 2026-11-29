@@ -9,6 +9,7 @@ const arrowFields = new Set(["route", "start_head", "end_head"]);
 const pencilFields = new Set([undefined, "stroke", "fill", "width", "pressure", "opacity"]);
 const textOnlyFields = new Set(["font_family", "font_size", "text_align"]);
 const textFields = new Set([undefined, "stroke", "opacity", "layers", ...textOnlyFields]);
+const imageFields = new Set([undefined, "edges", "opacity", "layers"]);
 const headChoices = [["", "Mixed"], ["none", "None"], ["arrow", "Arrow"], ["triangle", "Triangle"], ["bar", "Bar"]];
 const colors = {
   stroke: [[null, "Default ink"], ["#d94b58", "Red"], ["#299456", "Green"], ["#307bd2", "Blue"], ["#bf720b", "Amber"]],
@@ -57,6 +58,7 @@ const choices = {
 
 function supportsStyle(type, key) {
   if (type === "text") return textFields.has(key);
+  if (type === "image") return imageFields.has(key);
   if (textOnlyFields.has(key)) return false;
   if (type === "pencil") return pencilFields.has(key);
   if (key === "pressure") return false;
@@ -86,9 +88,11 @@ function reorder(elements, ids, action) {
   return next;
 }
 
-export function createDrawingStyle({ ink, getTool, getElements, selectedElements, commit, updatePreview, getEditingText, setEditingTextStyle }) {
+export function createDrawingStyle({ ink, getTool, getElements, selectedElements, commit, updatePreview, getEditingText, setEditingTextStyle, onImageAction }) {
   const panel = document.getElementById("drawingStylePanel");
   const toggle = document.getElementById("drawingStyleToggle");
+  const toggleLabel = toggle.querySelector("span");
+  const stroke = document.getElementById("drawingStyleStroke");
   const background = document.getElementById("drawingStyleBackground");
   const width = document.getElementById("drawingStyleWidth");
   const pattern = document.getElementById("drawingStylePattern");
@@ -101,6 +105,7 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
   const textSize = document.getElementById("drawingTextSize");
   const textAlignment = document.getElementById("drawingTextAlignment");
   const layers = document.getElementById("drawingStyleLayers");
+  const imageActions = document.getElementById("drawingImageActions");
   const slider = document.getElementById("drawingStyleOpacity");
   const readout = document.getElementById("drawingStyleOpacityValue");
   const compact = matchMedia("(max-width: 640px)");
@@ -222,7 +227,13 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     panel.hidden = toggle.hidden || !(openOverride ?? !compact.matches);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (toggle.hidden) return;
+    const editingImage = tool === "select" && selected.length === 1 && selected[0].type === "image";
+    const label = editingImage ? "Image options" : "Shape style";
+    toggleLabel.textContent = toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+    panel.setAttribute("aria-label", label);
     const supports = key => tool === "select" ? selected.some(item => supportsStyle(item.type, key)) : supportsStyle(tool, key);
+    stroke.hidden = !supports("stroke");
     background.hidden = !supports("fill");
     width.hidden = !supports("width");
     pattern.hidden = !supports("pattern");
@@ -235,6 +246,7 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     textAlignment.hidden = !supports("text_align");
     layers.hidden = !supports("layers");
     layers.disabled = !selected.length || Boolean(getEditingText());
+    imageActions.hidden = !editingImage;
     const values = Object.fromEntries(Object.keys(defaults).map(key => [
       key, currentValue(key, selected.filter(item => supportsStyle(item.type, key))),
     ]));
@@ -252,6 +264,11 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     update();
   });
   compact.addEventListener("change", update);
+  imageActions.addEventListener("click", event => {
+    const button = event.target.closest("button[data-image-action]");
+    const [image] = selectedElements();
+    if (button && !imageActions.hidden && image?.type === "image") onImageAction(button.dataset.imageAction, image);
+  });
   slider.addEventListener("input", () => {
     readout.value = slider.value + "%";
     const editingText = getEditingText();

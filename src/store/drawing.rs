@@ -20,7 +20,8 @@ const IMAGE_VERSION: u32 = 9;
 const SIGNED_COORDINATE_VERSION: u32 = 10;
 const BACKGROUND_VERSION: u32 = 11;
 const BACKGROUND_COLOR_VERSION: u32 = 12;
-const SCENE_VERSION: u32 = BACKGROUND_COLOR_VERSION;
+const IMAGE_OPTIONS_VERSION: u32 = 13;
+const SCENE_VERSION: u32 = IMAGE_OPTIONS_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
@@ -159,7 +160,47 @@ enum DrawingElement {
         src: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         alt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<ImageStyle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<ImageCrop>,
     },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ImageStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edges: Option<ShapeEdges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opacity: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ImageCrop {
+    size: [u32; 2],
+    insets: [u32; 4],
+}
+
+impl ImageCrop {
+    fn is_valid(&self) -> bool {
+        let [width, height] = self.size;
+        let [left, top, right, bottom] = self.insets;
+        left.checked_add(right).is_some_and(|sum| sum < width)
+            && top.checked_add(bottom).is_some_and(|sum| sum < height)
+    }
+}
+
+fn is_image_link(link: &str) -> bool {
+    link.len() <= 2048
+        && !link.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        && (link
+            .strip_prefix("https://")
+            .or_else(|| link.strip_prefix("http://")))
+        .is_some_and(|address| !address.is_empty())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -425,6 +466,9 @@ impl DrawingScene {
                     end,
                     src,
                     alt,
+                    style,
+                    link,
+                    crop,
                 } => (
                     id,
                     version >= IMAGE_VERSION
@@ -433,6 +477,16 @@ impl DrawingScene {
                         && start[0] < end[0]
                         && start[1] < end[1]
                         && alt.chars().count() <= 160
+                        && style.as_ref().is_none_or(|style| {
+                            version >= IMAGE_OPTIONS_VERSION
+                                && style.opacity.is_none_or(|opacity| opacity <= 100)
+                        })
+                        && link.as_deref().is_none_or(|link| {
+                            version >= IMAGE_OPTIONS_VERSION && is_image_link(link)
+                        })
+                        && crop
+                            .as_ref()
+                            .is_none_or(|crop| version >= IMAGE_OPTIONS_VERSION && crop.is_valid())
                         && is_embedded_image(src)
                         && src
                             .split_once(',')

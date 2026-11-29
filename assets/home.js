@@ -31,6 +31,10 @@ import {
     deletedLoad: 0,
     restoring: new Set(),
     toastTimer: null,
+    spaces: new Map(),
+    unavailableSpaces: new Set(),
+    spaceDetails: new Map(),
+    reloadingSpace: false,
   };
 
   var VIEW_KEY = "grapho-library-view";
@@ -76,6 +80,8 @@ import {
     els.librarySpace = document.getElementById("librarySpace");
     els.newDocument = document.getElementById("newDocument");
     els.newDocumentDialog = document.getElementById("newDocumentDialog");
+    els.newDocumentSpaceField = document.getElementById("newDocumentSpaceField");
+    els.newDocumentSpace = document.getElementById("newDocumentSpace");
     els.documentTypeOptions = document.getElementById("documentTypeOptions");
     els.extensionDocumentTypes = els.documentTypeOptions.querySelectorAll("[data-document-extension]");
     els.extensionsButton = document.getElementById("extensionsButton");
@@ -91,6 +97,10 @@ import {
     els.sortMenu = document.getElementById("sortMenu");
     els.libraryMenuButton = document.getElementById("libraryMenuButton");
     els.libraryMenu = document.getElementById("libraryMenu");
+    els.spaceRule = document.getElementById("spaceRule");
+    els.spaceLabel = document.getElementById("spaceLabel");
+    els.reloadSpace = document.getElementById("reloadSpace");
+    els.watchSpace = document.getElementById("watchSpace");
     els.emptyState = document.getElementById("emptyState");
     els.emptyTitle = document.getElementById("emptyTitle");
     els.emptyText = document.getElementById("emptyText");
@@ -157,10 +167,11 @@ import {
 
   function bindStaticEvents() {
     els.newDocument.addEventListener("click", function (event) {
-      if (!state.canChooseDocumentType) return;
+      if (!opensNewDocumentDialog()) return;
       event.preventDefault();
-      els.newDocumentDialog.showModal();
+      openNewDocumentDialog();
     });
+    els.newDocumentSpace.addEventListener("change", syncNewDocumentSpaceLinks);
     els.documentTypeOptions.addEventListener("click", function (event) {
       if (event.target.closest("a")) els.newDocumentDialog.close();
     });
@@ -235,6 +246,17 @@ import {
     });
 
     els.signOut.addEventListener("click", signOut);
+
+    els.reloadSpace.addEventListener("click", function () {
+      closeLibraryMenu();
+      els.libraryMenuButton.focus();
+      reloadSpaceFolder();
+    });
+    els.watchSpace.addEventListener("click", function () {
+      closeLibraryMenu();
+      els.libraryMenuButton.focus();
+      toggleSpaceWatch();
+    });
 
     els.extensionsButton.addEventListener("click", function () {
       closeLibraryMenu();
@@ -396,13 +418,18 @@ import {
       var payload = await request("/api/documents");
       state.documents = Array.isArray(payload.documents) ? payload.documents : [];
       state.unavailableSpaces = new Set();
+      var spaces = Array.isArray(payload.spaces) ? payload.spaces : [];
+      state.spaceDetails = new Map(spaces.map(function (space) {
+        return [space.id, space];
+      }));
       while (els.librarySpace.options.length > 2) els.librarySpace.remove(2);
-      state.spaces = new Map((payload.spaces || []).map(function (space) {
+      state.spaces = new Map(spaces.map(function (space) {
         var unavailable = space.available === false;
         if (unavailable) state.unavailableSpaces.add(space.id);
         els.librarySpace.add(new Option(space.name + (unavailable ? " (unavailable)" : ""), space.id));
         return [space.id, space.name];
       }));
+      syncNewDocumentEntry();
       var query = els.searchDocuments.value;
       readLibraryLocation();
       if (state.loaded) els.searchDocuments.value = query;
@@ -449,7 +476,21 @@ import {
       option.hidden = !extensionEnabled(option.dataset.documentExtension);
       if (!option.hidden) state.canChooseDocumentType = true;
     });
-    if (state.canChooseDocumentType) {
+    syncNewDocumentEntry();
+    // Convert to board is per-card, and the switch belongs to the server.
+    state.cards.forEach(syncCardMenu);
+  }
+
+  // New Document opens the dialog when it has something to ask: a document type
+  // or the Space the draft should be created in. With neither, it stays a plain
+  // link into a General document, which keeps creation one click.
+  function opensNewDocumentDialog() {
+    return state.canChooseDocumentType || creatableSpaces().length > 0;
+  }
+
+  function syncNewDocumentEntry() {
+    els.newDocumentSpaceField.hidden = creatableSpaces().length === 0;
+    if (opensNewDocumentDialog()) {
       els.newDocument.setAttribute("aria-haspopup", "dialog");
       els.newDocument.setAttribute("aria-controls", els.newDocumentDialog.id);
     } else {
@@ -457,8 +498,54 @@ import {
       els.newDocument.removeAttribute("aria-controls");
       if (els.newDocumentDialog.open) els.newDocumentDialog.close();
     }
-    // Convert to board is per-card, and the switch belongs to the server.
-    state.cards.forEach(syncCardMenu);
+  }
+
+  function creatableSpaces() {
+    var spaces = [];
+    if (!state.spaces) return spaces;
+    state.spaces.forEach(function (name, id) {
+      if (!state.unavailableSpaces.has(id)) spaces.push([id, name]);
+    });
+    return spaces;
+  }
+
+  function openNewDocumentDialog() {
+    buildNewDocumentSpaces();
+    var preferred = state.space || "general";
+    var options = els.newDocumentSpace.options;
+    var usable = false;
+    for (var index = 0; index < options.length; index += 1) {
+      if (options[index].value === preferred && !options[index].disabled) usable = true;
+    }
+    els.newDocumentSpace.value = usable ? preferred : "general";
+    syncNewDocumentSpaceLinks();
+    els.newDocumentDialog.showModal();
+  }
+
+  // General always comes first; a Space whose folder is unavailable cannot take
+  // a new document, so it stays listed but disabled for the next start.
+  function buildNewDocumentSpaces() {
+    var options = [new Option("General", "general")];
+    creatableSpaces().forEach(function (space) {
+      options.push(new Option(space[1], space[0]));
+    });
+    if (state.spaces) {
+      state.spaces.forEach(function (name, id) {
+        if (!state.unavailableSpaces.has(id)) return;
+        var option = new Option(name + " (unavailable)", id);
+        option.disabled = true;
+        options.push(option);
+      });
+    }
+    els.newDocumentSpace.replaceChildren(...options);
+  }
+
+  function syncNewDocumentSpaceLinks() {
+    var spaceQuery = "?space=" + encodeURIComponent(els.newDocumentSpace.value || "general");
+    els.newDocument.search = spaceQuery;
+    els.documentTypeOptions.querySelectorAll("a").forEach(function (option) {
+      option.search = spaceQuery;
+    });
   }
 
   // The page ships a few placeholder rows so the very first paint is never an
@@ -1364,6 +1451,7 @@ import {
   function openLibraryMenu() {
     closeCardMenus();
     closeSortMenu();
+    syncSpaceMenu();
     els.libraryMenu.hidden = false;
     els.libraryMenuButton.setAttribute("aria-expanded", "true");
   }
@@ -1374,6 +1462,134 @@ import {
     }
     els.libraryMenu.hidden = true;
     els.libraryMenuButton.setAttribute("aria-expanded", "false");
+  }
+
+  // Reload Space and its folder check belong to one Space, so the section only
+  // appears when the library is filtered to a Space with its own folder.
+  // General and main-folder Spaces have nothing to look in: their files are
+  // Grapho's own.
+  function syncSpaceMenu() {
+    var details = state.spaceDetails.get(state.space);
+    var reloadable = Boolean(
+      details && details.reloadable && !state.unavailableSpaces.has(state.space),
+    );
+    els.spaceRule.hidden = !reloadable;
+    els.spaceLabel.hidden = !reloadable;
+    els.reloadSpace.hidden = !reloadable;
+    els.watchSpace.hidden = !reloadable;
+    els.reloadSpace.disabled = state.reloadingSpace;
+    els.watchSpace.disabled = state.reloadingSpace;
+    els.watchSpace.setAttribute("aria-checked", String(Boolean(details && details.watch)));
+  }
+
+  function reloadableSpace() {
+    var details = state.spaceDetails.get(state.space);
+    return Boolean(
+      state.space &&
+        details &&
+        details.reloadable &&
+        !state.unavailableSpaces.has(state.space),
+    );
+  }
+
+  function spaceLabel() {
+    return state.spaces.get(state.space) || "this Space";
+  }
+
+  // Add Markdown files written into the Space's folder outside Grapho.
+  async function reloadSpaceFolder() {
+    if (!reloadableSpace() || state.reloadingSpace) {
+      return;
+    }
+    var id = state.space;
+    var name = spaceLabel();
+    state.reloadingSpace = true;
+    syncSpaceMenu();
+    try {
+      reportSpaceCheck(await checkSpaceFolder(id), name);
+    } catch (error) {
+      showToast(error.userMessage || "The Space folder couldn't be checked.", true);
+    } finally {
+      state.reloadingSpace = false;
+      syncSpaceMenu();
+    }
+  }
+
+  async function toggleSpaceWatch() {
+    if (!reloadableSpace() || state.reloadingSpace) {
+      return;
+    }
+    var id = state.space;
+    var name = spaceLabel();
+    var details = state.spaceDetails.get(id);
+    var watch = !details.watch;
+    state.reloadingSpace = true;
+    syncSpaceMenu();
+    try {
+      var answer = await request(
+        "/api/storage/spaces/" + encodeURIComponent(id) + "/watch",
+        { method: "PUT", body: { watch: watch } },
+      );
+      details.watch = Boolean(answer.watch);
+      if (details.watch) {
+        // Adopt what is already there now, then let page loads keep it current.
+        reportSpaceCheck(
+          await checkSpaceFolder(id),
+          name,
+          "Checking this Space when the library opens. ",
+        );
+      } else {
+        showToast("Stopped checking “" + name + "” for new files.");
+      }
+    } catch (error) {
+      showToast(
+        error.userMessage || "That Space couldn't be changed. Try again.",
+        true,
+      );
+    } finally {
+      state.reloadingSpace = false;
+      syncSpaceMenu();
+    }
+  }
+
+  // The answer is the same card summary the listing carries, so the library can
+  // put new documents in place without fetching the whole listing again.
+  async function checkSpaceFolder(id) {
+    var payload = await request(
+      "/api/storage/spaces/" + encodeURIComponent(id) + "/reload",
+      { method: "POST" },
+    );
+    var added = Array.isArray(payload.added) ? payload.added : [];
+    if (added.length > 0) {
+      var known = new Set(state.documents.map(function (document) {
+        return document.id;
+      }));
+      added.forEach(function (document) {
+        if (!known.has(document.id)) state.documents.push(document);
+      });
+      applySort();
+      await refreshAfterChange();
+    }
+    return {
+      added: added.length,
+      problems: Array.isArray(payload.problems) ? payload.problems : [],
+    };
+  }
+
+  function reportSpaceCheck(result, name, prefix) {
+    var label = "“" + name + "”";
+    var message;
+    if (result.added === 1) {
+      message = "Added 1 document to " + label + ".";
+    } else if (result.added > 1) {
+      message = "Added " + result.added + " documents to " + label + ".";
+    } else {
+      message = "No new documents in " + label + ".";
+    }
+    if (result.problems.length > 0) {
+      message += " " + result.problems.join(" ");
+    }
+    showToast((prefix || "") + message, result.problems.length > 0 && result.added === 0);
   }
 
   function chooseSort(sort) {
