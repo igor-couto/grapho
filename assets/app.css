@@ -3599,11 +3599,14 @@ html[data-theme="dark"] .toast.is-error {
   font-size: 0.875rem;
 }
 
+/* Few columns share the page between them, so a three-column board fills the
+   width instead of floating in it. Past the minimum a column never shrinks
+   again: the board keeps that size and scrolls sideways instead. */
 .board-columns {
   display: grid;
   flex: 1;
   grid-auto-flow: column;
-  grid-auto-columns: clamp(16rem, 27vw, 20rem);
+  grid-auto-columns: minmax(16rem, 1fr);
   justify-content: safe center;
   gap: 14px;
   overflow-x: auto;
@@ -3910,17 +3913,13 @@ html[data-theme="dark"] .toast.is-error {
   padding: 10px 12px;
   resize: vertical;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 0;
   background: var(--bg-soft);
   color: var(--ink);
   font: 0.875rem/1.5 var(--font-mono);
 }
 
 @media (max-width: 580px) {
-  .board-columns {
-    grid-auto-columns: min(77vw, 20rem);
-  }
-
   .board-actions {
     gap: 6px;
   }

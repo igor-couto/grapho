@@ -4888,6 +4888,17 @@ async function checkBoards(cdp, base, dataDir) {
     return Math.abs((first.left + last.right) / 2 - innerWidth / 2) <= 1
       && first.bottom === last.bottom && first.bottom < innerHeight && first.bottom > innerHeight - 60;
   })()`));
+  check("few columns stretch to share the board's width", await evaluate(cdp, `(() => {
+    const board = document.getElementById("boardColumns");
+    const widths = [...board.children].map((column) => column.getBoundingClientRect().width);
+    const style = getComputedStyle(board);
+    const usable = board.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      - parseFloat(style.columnGap) * (widths.length - 1);
+    return widths.length === 3
+      && widths.every((width) => Math.abs(width - widths[0]) <= 0.5)
+      && Math.abs(widths[0] * widths.length - usable) <= 1
+      && widths[0] > 320;
+  })()`));
 
   let markdown = "# Launch plan\n\nBoard description.\n\n## To do\n    - Review: Read the draft.\n    - Publish:\n    ```\n        Check **links**.\n        - Submit\n    ```\n\n## In progress\n\n## Done\n\n## Later\n";
   await evaluate(cdp, `(() => {
@@ -4948,9 +4959,14 @@ async function checkBoards(cdp, base, dataDir) {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cdp.send("Page.reload");
   await waitForExpression(cdp, `document.querySelectorAll(".board-column").length === 4`, PAGE_TIMEOUT_MS);
-  check("the board scrolls horizontally inside a 390px viewport", await evaluate(cdp, `(() => {
-    const columns = document.getElementById("boardColumns");
-    return columns.scrollWidth > columns.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1;
+  check("many columns keep their minimum width and scroll horizontally", await evaluate(cdp, `(() => {
+    const board = document.getElementById("boardColumns");
+    const minimum = 16 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const widths = [...board.children].map((column) => column.getBoundingClientRect().width);
+    return widths.length === 4
+      && widths.every((width) => Math.abs(width - minimum) <= 0.5)
+      && board.scrollWidth > board.clientWidth
+      && document.documentElement.scrollWidth <= innerWidth + 1;
   })()`));
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   const grip = `${nextColumn} .board-card-grip`;
