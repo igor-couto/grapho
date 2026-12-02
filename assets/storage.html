@@ -84,7 +84,7 @@
           <h2 id="storageSpacesTitle">Spaces</h2>
           <button class="button button-quiet" type="button" id="spaceAdd" aria-haspopup="dialog" hidden>New Space</button>
         </div>
-        <p class="storage-intro">General uses the main data folder. Give any other Space its own folder for Markdown files and images. Select the Space in the library to reload its folder or check it for new files when the library opens.</p>
+        <p class="storage-intro">General uses the main data folder. A Space with its own folder can reload Markdown added outside Grapho, or check for new files when the library opens.</p>
         <ul class="storage-space-list" id="spaceList" aria-label="Spaces" hidden></ul>
         <p class="storage-status storage-folder-status" id="spaceStatus" role="status"></p>
       </section>
@@ -280,13 +280,20 @@
         <p class="storage-space-name"></p>
         <p class="backup-path"></p>
         <p class="backup-state is-error" hidden>Storage folder unavailable. Reconnect it, then restart Grapho.</p>
+        <label class="space-watch" hidden title="Look for Markdown added to this Space's folder when the library opens.">
+          <input class="space-watch-input" type="checkbox">
+          Check for new files
+        </label>
       </div>
-      <button class="storage-edit" type="button" aria-haspopup="dialog">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="m4 20 4.2-1L19 8.2 15.8 5 5 15.8 4 20Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-          <path d="m13.8 7 3.2 3.2" stroke="currentColor" stroke-width="1.5"/>
-        </svg>
-      </button>
+      <div class="storage-space-actions">
+        <button class="text-button space-reload" type="button" hidden>Reload</button>
+        <button class="storage-edit" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="m4 20 4.2-1L19 8.2 15.8 5 5 15.8 4 20Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="m13.8 7 3.2 3.2" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
+      </div>
     </li>
   </template>
 </body>

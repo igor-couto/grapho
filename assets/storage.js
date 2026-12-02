@@ -83,6 +83,7 @@
     editingSpace: null,
     spaceBusy: false,
     spaceOpener: null,
+    spaces: [],
   };
 
   var SOURCE_NOTES = {
@@ -350,7 +351,28 @@
       row.querySelector(".storage-space-name").textContent = space.name;
       row.querySelector(".backup-path").textContent = space.folder || "Main data folder";
       row.querySelector(".backup-state").hidden = space.available !== false;
-      var button = row.querySelector("button");
+
+      // Only a Space with its own folder has anything to look in: General and
+      // main-folder Spaces keep their files in Grapho's own folder.
+      var hasFolder = Boolean(space.folder);
+      var watchOption = row.querySelector(".space-watch");
+      var watchInput = row.querySelector(".space-watch-input");
+      watchOption.hidden = !hasFolder;
+      watchInput.checked = Boolean(space.watch);
+      watchInput.setAttribute("aria-label", "Check " + space.name + " for new Markdown files");
+      watchInput.addEventListener("change", function () {
+        setSpaceWatch(space.id, watchInput.checked);
+      });
+
+      var reload = row.querySelector(".space-reload");
+      reload.hidden = !hasFolder || space.available === false;
+      reload.title = "Look for Markdown files added to this Space's folder";
+      reload.setAttribute("aria-label", "Reload Space " + space.name);
+      reload.addEventListener("click", function () {
+        reloadSpace(space.id, reload);
+      });
+
+      var button = row.querySelector(".storage-edit");
       button.setAttribute("aria-label", "Edit " + space.name);
       button.title = "Edit Space";
       els.spaceList.append(row);
@@ -358,6 +380,112 @@
     els.spaceList.hidden = spaces.length === 0;
     els.spaceAdd.hidden = false;
     state.spaces = spaces;
+  }
+
+  function spaceById(id) {
+    return state.spaces.find(function (space) {
+      return space.id === id;
+    });
+  }
+
+  function focusSpaceControl(id, selector) {
+    window.requestAnimationFrame(function () {
+      var row = els.spaceList.querySelector(
+        '[data-space-id="' + CSS.escape(id) + '"]',
+      );
+      var control = row && row.querySelector(selector);
+      if (control) {
+        control.focus();
+      }
+    });
+  }
+
+  // Reload looks for Markdown written into a Space's own folder outside Grapho
+  // and adopts files the library has never seen.
+  async function reloadSpace(id, button) {
+    var space = spaceById(id);
+    if (!space) {
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Reloading…";
+    showStatus(els.spaceStatus, "Looking in “" + space.name + "” for new Markdown…", null);
+    try {
+      var payload = await request(
+        "/api/storage/spaces/" + encodeURIComponent(id) + "/reload",
+        { method: "POST" },
+      );
+      await load();
+      var added = Array.isArray(payload.added) ? payload.added.length : 0;
+      var problems = Array.isArray(payload.problems) ? payload.problems : [];
+      var message;
+      if (added === 0) {
+        message = "No new documents in “" + space.name + "”.";
+      } else if (added === 1) {
+        message = "Added 1 document to “" + space.name + "”.";
+      } else {
+        message = "Added " + added + " documents to “" + space.name + "”.";
+      }
+      if (problems.length > 0) {
+        message += " " + problems.join(" ");
+      }
+      showStatus(
+        els.spaceStatus,
+        message,
+        problems.length > 0 && added === 0 ? "error" : "done",
+      );
+      focusSpaceControl(id, ".space-reload");
+    } catch (error) {
+      showStatus(
+        els.spaceStatus,
+        error.userMessage || "That Space folder couldn't be checked.",
+        "error",
+      );
+      button.disabled = false;
+      button.textContent = "Reload";
+    }
+  }
+
+  async function setSpaceWatch(id, watch) {
+    var space = spaceById(id);
+    if (!space) {
+      return;
+    }
+    var row = els.spaceList.querySelector(
+      '[data-space-id="' + CSS.escape(id) + '"]',
+    );
+    var input = row && row.querySelector(".space-watch-input");
+    if (input) {
+      input.disabled = true;
+    }
+    try {
+      var answer = await request(
+        "/api/storage/spaces/" + encodeURIComponent(id) + "/watch",
+        { method: "PUT", body: { watch: watch } },
+      );
+      space.watch = Boolean(answer.watch);
+      if (input) {
+        input.checked = space.watch;
+        input.disabled = false;
+      }
+      showStatus(
+        els.spaceStatus,
+        space.watch
+          ? "Grapho will check “" + space.name + "” for new Markdown when the library opens."
+          : "Grapho stopped checking “" + space.name + "” for new Markdown.",
+        space.watch ? "done" : null,
+      );
+    } catch (error) {
+      if (input) {
+        input.checked = !watch;
+        input.disabled = false;
+      }
+      showStatus(
+        els.spaceStatus,
+        error.userMessage || "That setting couldn't be saved.",
+        "error",
+      );
+    }
   }
 
   function openSpaceDialog(space, opener) {
@@ -610,10 +738,10 @@
     openSpaceDialog(null, els.spaceAdd);
   });
   els.spaceList.addEventListener("click", function (event) {
-    var button = event.target.closest("button");
+    var button = event.target.closest(".storage-edit");
     if (!button) return;
     var id = button.closest("[data-space-id]").dataset.spaceId;
-    openSpaceDialog(state.spaces.find(function (space) { return space.id === id; }), button);
+    openSpaceDialog(spaceById(id), button);
   });
   els.spaceForm.addEventListener("submit", saveSpace);
   els.spaceFolder.addEventListener("input", syncSpaceImport);
@@ -626,7 +754,9 @@
   els.spaceDialog.addEventListener("close", function () {
     var opener = state.spaceOpener;
     if (!opener.isConnected && state.editingSpace) {
-      opener = els.spaceList.querySelector('[data-space-id="' + CSS.escape(state.editingSpace.id) + '"] button');
+      opener = els.spaceList.querySelector(
+        '[data-space-id="' + CSS.escape(state.editingSpace.id) + '"] .storage-edit',
+      );
     }
     (opener || els.spaceAdd).focus();
     state.editingSpace = null;

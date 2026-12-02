@@ -6369,22 +6369,9 @@ async function checkSpaces(cdp, base, dataDir) {
   equal("the chosen Space receives the draft", await readFile(path.join(folder, "Picked Space document.md"), "utf8"), "");
   equal("the library returns to the chosen Space", await evaluate(cdp, `document.getElementById("librarySpace").value`), space);
 
-  // Reload Space adopts Markdown files dropped into the Space folder later. The
-  // library menu only offers it for a Space with its own folder, and only for
-  // the Space the library is filtered to.
-  async function libraryMenuOpen() {
-    return evaluate(cdp, `!document.getElementById("libraryMenu").hidden`);
-  }
-  async function openLibraryMenu() {
-    if (!(await libraryMenuOpen())) {
-      await evaluate(cdp, `document.getElementById("libraryMenuButton").click()`);
-    }
-  }
-  async function closeLibraryMenu() {
-    if (await libraryMenuOpen()) {
-      await evaluate(cdp, `document.getElementById("libraryMenuButton").click()`);
-    }
-  }
+  // Reload and the folder check live on the Space's Storage row. Reload adopts
+  // Markdown dropped into the folder later, and the checkbox repeats that when
+  // the library opens.
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 390,
     height: 844,
@@ -6392,48 +6379,55 @@ async function checkSpaces(cdp, base, dataDir) {
     mobile: true,
   });
   await writeFile(path.join(folder, "Late arrival.md"), "# Late arrival\n\nAdded outside Grapho.\n");
-  await openLibraryMenu();
-  check("the library menu offers Reload Space and the folder check", await evaluate(cdp, `(() => {
-    const reload = document.getElementById("reloadSpace");
-    const watch = document.getElementById("watchSpace");
-    return !reload.hidden && !watch.hidden && !document.getElementById("spaceLabel").hidden
-      && watch.getAttribute("aria-checked") === "false"
+  await cdp.send("Page.navigate", { url: base + "/storage" });
+  await waitForExpression(cdp, `document.querySelector('#spaceList [data-space-id="${space}"]')`, PAGE_TIMEOUT_MS);
+  check("the Storage Space row offers Reload and the folder check", await evaluate(cdp, `(() => {
+    const row = document.querySelector('#spaceList [data-space-id="${space}"]');
+    const reload = row.querySelector(".space-reload");
+    const watch = row.querySelector(".space-watch-input");
+    return !reload.hidden && reload.textContent.trim() === "Reload"
+      && !watch.closest(".space-watch").hidden && watch.checked === false
       && document.documentElement.scrollWidth <= innerWidth + 1;
   })()`));
-  await evaluate(cdp, `document.getElementById("reloadSpace").click()`);
-  check("Reload Space adopts the Markdown added to the folder", await waitForExpression(cdp,
-    `Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Late arrival")`, PAGE_TIMEOUT_MS));
-  check("Reload Space says what it added", await waitForExpression(cdp,
-    `document.getElementById("toast").textContent.includes("Added 1 document")`, PAGE_TIMEOUT_MS));
+  await evaluate(cdp, `document.querySelector('#spaceList [data-space-id="${space}"] .space-reload').click()`);
+  check("Reload adopts a Markdown file added to the folder", await waitForExpression(cdp,
+    `document.getElementById("spaceStatus").textContent.includes("Added 1 document")`, PAGE_TIMEOUT_MS));
+  check("the folder check starts off after a reload", await evaluate(cdp,
+    `document.querySelector('#spaceList [data-space-id="${space}"] .space-watch-input').checked === false`));
 
-  await openLibraryMenu();
-  await evaluate(cdp, `document.getElementById("watchSpace").click()`);
-  check("turning the folder check on adopts what is already there and says so", await waitForExpression(cdp,
-    `document.getElementById("toast").textContent.includes("Checking this Space when the library opens.")`, PAGE_TIMEOUT_MS));
-  await openLibraryMenu();
-  check("the folder check is remembered for the Space", await evaluate(cdp,
-    `document.getElementById("watchSpace").getAttribute("aria-checked") === "true"`));
-  await closeLibraryMenu();
+  await evaluate(cdp, `document.querySelector('#spaceList [data-space-id="${space}"] .space-watch-input').click()`);
+  check("the folder check turns on and says so", await waitForExpression(cdp,
+    `document.getElementById("spaceStatus").textContent.includes("will check")`, PAGE_TIMEOUT_MS));
+  check("the folder check stays checked", await evaluate(cdp,
+    `document.querySelector('#spaceList [data-space-id="${space}"] .space-watch-input').checked === true`));
 
-  // A library load inside the interval leaves a newer file alone; the manual
-  // Reload Space is the way to look before the interval passes.
-  await writeFile(path.join(folder, "Second arrival.md"), "# Second arrival\n\nWaited for a later check.\n");
+  // The first library load after turning the check on reads the folder; a
+  // second load inside the interval leaves a newer file alone, and Reload is
+  // the way to look before the interval passes.
+  await writeFile(path.join(folder, "Second arrival.md"), "# Second arrival\n\nFound by the library load.\n");
+  await cdp.send("Page.navigate", { url: base + "/?space=" + space });
+  await waitForExpression(cdp, `document.getElementById("librarySpace")?.value === ${JSON.stringify(space)}
+    && document.getElementById("librarySpace").disabled === false`, PAGE_TIMEOUT_MS);
+  check("a library load adopts new Markdown while the folder check is on", await waitForExpression(cdp,
+    `Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Second arrival")`, PAGE_TIMEOUT_MS));
+  await writeFile(path.join(folder, "Third arrival.md"), "# Third arrival\n\nWaited for a later check.\n");
   await cdp.send("Page.navigate", { url: base + "/?space=" + space });
   await waitForExpression(cdp, `document.getElementById("librarySpace")?.value === ${JSON.stringify(space)}
     && document.getElementById("librarySpace").disabled === false`, PAGE_TIMEOUT_MS);
   check("a page load inside the interval does not read the folder again", await evaluate(cdp,
-    `!Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Second arrival")`));
-  await openLibraryMenu();
-  await evaluate(cdp, `document.getElementById("reloadSpace").click()`);
-  check("Reload Space still finds what the automatic check skipped", await waitForExpression(cdp,
-    `Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Second arrival")`, PAGE_TIMEOUT_MS));
+    `!Array.from(document.querySelectorAll(".document-card-title"), (title) => title.textContent).includes("Third arrival")`));
 
-  await openLibraryMenu();
-  check("turning the folder check off is offered", await evaluate(cdp,
-    `document.getElementById("watchSpace").getAttribute("aria-checked") === "true"`));
-  await evaluate(cdp, `document.getElementById("watchSpace").click()`);
-  check("turning the folder check off says so", await waitForExpression(cdp,
-    `document.getElementById("toast").textContent.includes("Stopped checking")`, PAGE_TIMEOUT_MS));
+  await cdp.send("Page.navigate", { url: base + "/storage" });
+  await waitForExpression(cdp, `document.querySelector('#spaceList [data-space-id="${space}"]')`, PAGE_TIMEOUT_MS);
+  check("the folder check is remembered on Storage", await evaluate(cdp,
+    `document.querySelector('#spaceList [data-space-id="${space}"] .space-watch-input').checked === true`));
+  await evaluate(cdp, `document.querySelector('#spaceList [data-space-id="${space}"] .space-reload').click()`);
+  check("Reload still finds what the automatic check skipped", await waitForExpression(cdp,
+    `document.getElementById("spaceStatus").textContent.includes("Added 1 document")`, PAGE_TIMEOUT_MS));
+
+  await evaluate(cdp, `document.querySelector('#spaceList [data-space-id="${space}"] .space-watch-input').click()`);
+  check("the folder check turns off and says so", await waitForExpression(cdp,
+    `document.getElementById("spaceStatus").textContent.includes("stopped checking")`, PAGE_TIMEOUT_MS));
   await cdp.send("Emulation.clearDeviceMetricsOverride");
 
   await evaluate(cdp, `fetch("/api/documents/${pickedId}", { method: "DELETE" })`);

@@ -995,6 +995,8 @@ struct SpaceStorageView {
     name: String,
     folder: Option<String>,
     available: bool,
+    /// True while the library checks this Space's folder for new Markdown.
+    watch: bool,
 }
 
 async fn storage_view(state: &AppState) -> StorageView {
@@ -1044,6 +1046,7 @@ async fn storage_view(state: &AppState) -> StorageView {
                 name: space.name,
                 folder: space.folder.map(|folder| folder.display().to_string()),
                 available,
+                watch: space.watch,
             })
             .collect(),
         backups,
@@ -4612,9 +4615,12 @@ mod tests {
         .await;
         let space = created["spaces"][0]["id"].as_str().unwrap().to_owned();
         let id: Uuid = space.parse().unwrap();
-        let listing = json_body(request(get("/api/documents")).await).await;
-        assert_eq!(listing["spaces"][0]["watch"], json!(false));
-        assert_eq!(listing["spaces"][0]["reloadable"], json!(true));
+        let storage = json_body(request(get("/api/storage")).await).await;
+        assert_eq!(storage["spaces"][0]["watch"], json!(false));
+        assert_eq!(
+            storage["spaces"][0]["folder"],
+            json!(folder.display().to_string())
+        );
 
         let watching = format!("/api/storage/spaces/{space}/watch");
         let answer = json_body(request(put_json(&watching, json!({ "watch": true }))).await).await;
@@ -4626,7 +4632,8 @@ mod tests {
             .unwrap();
         let listing = json_body(request(get("/api/documents")).await).await;
         assert_eq!(listing["documents"].as_array().unwrap().len(), 2);
-        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+        let storage = json_body(request(get("/api/storage")).await).await;
+        assert_eq!(storage["spaces"][0]["watch"], json!(true));
 
         // Page loads inside the interval do not read the folder again.
         fs::write(folder.join("Too soon.md"), "Too soon.\n")
@@ -4645,7 +4652,8 @@ mod tests {
         let request = |request| async { restarted.clone().oneshot(request).await.unwrap() };
         let listing = json_body(request(get("/api/documents")).await).await;
         assert_eq!(listing["documents"].as_array().unwrap().len(), 3);
-        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+        let storage = json_body(request(get("/api/storage")).await).await;
+        assert_eq!(storage["spaces"][0]["watch"], json!(true));
 
         // Editing the Space keeps the folder check.
         let edited = json_body(
@@ -4657,8 +4665,7 @@ mod tests {
         )
         .await;
         assert_eq!(edited["spaces"][0]["name"], "Journal");
-        let listing = json_body(request(get("/api/documents")).await).await;
-        assert_eq!(listing["spaces"][0]["watch"], json!(true));
+        assert_eq!(edited["spaces"][0]["watch"], json!(true));
 
         fs::remove_dir_all(root).await.unwrap();
     }

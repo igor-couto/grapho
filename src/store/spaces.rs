@@ -36,9 +36,6 @@ pub struct SpaceSummary {
     id: Uuid,
     name: String,
     available: bool,
-    /// A Space with its own folder is the only kind Grapho can rescan.
-    reloadable: bool,
-    watch: bool,
 }
 
 /// A check of one Space folder: the documents it adopted and the files it
@@ -86,8 +83,6 @@ impl Store {
                 id,
                 name: space.name,
                 available,
-                reloadable: space.folder.is_some(),
-                watch: space.watch,
             })
             .collect()
     }

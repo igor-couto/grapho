@@ -92,12 +92,12 @@ keeping its link.
 When creating a Space, choose an existing folder and check **Import existing
 Markdown files** to add its UTF-8 `.md` files. Grapho uses the filenames as
 titles and edits the original files in place. Import reads the selected folder
-only. Later, with that Space selected in the library, the library menu's
-**Reload Space** adds Markdown files you put in the folder since. **Check for
-new files** in the same menu does that automatically when the library opens,
-at most about once a minute. A file whose name the index already knows is left
-alone; a file Grapho cannot read or name portably is reported and skipped.
-Images linked from other files need to be added through the editor.
+only. Later, on the Storage page, a Space with its own folder has **Reload**,
+which adds Markdown files you put in the folder since, and **Check for new
+files**, which does that automatically when the library opens, at most about
+once a minute. A file whose name the index already knows is left alone; a file
+Grapho cannot read or name portably is reported and skipped. Images linked from
+other files need to be added through the editor.
 
 Enable **Boards** under **Extensions** in the library menu. **New Document**
 then offers **Document** or **Board**. Click the board title to rename it.

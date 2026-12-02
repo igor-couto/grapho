@@ -141,17 +141,19 @@ Creating a Space can opt into importing the folder's existing Markdown. Read
 regular top-level `.md` files using the usual Markdown parser and sanitizer,
 keep the filenames and bodies, and commit all document entries with the Space
 in one metadata write. Queue their IDs as one batch for the backup worker.
-A Space with its own folder can adopt Markdown added to it later. The library
-menu's **Reload Space** adds top-level `.md` files whose names the index does
-not know; a name the index has is that document's body and is left alone. A
-file that cannot be read or named portably is reported by the manual reload and
-skipped by an automatic check. The same menu carries a **Check for new files**
-switch, stored on the Space in `metadata.json`: while it is on, the library
-listing reads that folder at most once a minute and adopts new files. That
-interval is in-memory bookkeeping, not a watcher: no timer, thread, or polling
-loop, and a burst of page loads reads each folder once. Adopted files go
+A Space with its own folder can adopt Markdown added to it later. **Reload**, on
+that Space's row on the Storage page, adds top-level `.md` files whose names the
+index does not know; a name the index has is that document's body and is left
+alone. A file that cannot be read or named portably is reported by the manual
+reload and skipped by an automatic check. The same row carries a **Check for new
+files** switch, stored on the Space in `metadata.json`: while it is on, the
+library listing reads that folder at most once a minute and adopts new files.
+That interval is in-memory bookkeeping, not a watcher: no timer, thread, or
+polling loop, and a burst of page loads reads each folder once. Adopted files go
 through the usual index commit and backup batch; backups omit the switch with
-the machine-specific folder paths.
+the machine-specific folder paths. A Space that uses the main folder has no own
+folder to look in, so its row hides both controls, and Reload is hidden while an
+unavailable folder is being reconnected.
 
 For indexed Markdown in a dedicated Space folder, the body on disk is current.
 Opening a document reads its file. A listing uses the file's modified timestamp
@@ -346,11 +348,7 @@ Deleted documents stay out of the library, search, editor, and mirrors. The
 library menu opens Recently deleted, which loads a title and deletion date
 for each deleted document on demand. Restoring clears the timestamp and queues
 the original document for mirroring again. Grapho keeps deleted documents until
-they are restored, and Storage includes their bytes in space used. When the
-library is filtered to a Space with its own folder, the same menu also offers
-Reload Space and the Check for new files switch; both are hidden for General,
-for a Space that uses the main folder, and for a Space whose folder is
-unavailable.
+they are restored, and Storage includes their bytes in space used.
 
 While the listing is in flight the home page shows placeholder rows or cards.
 `index.html` ships a few so the very first paint is not an empty library;

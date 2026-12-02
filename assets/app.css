@@ -1052,20 +1052,6 @@ html[data-theme="dark"] .new-document-button:hover {
   color: currentColor;
 }
 
-/* A menu checkbox: the check appears only when the switch is on. */
-.menu-toggle .menu-check {
-  visibility: hidden;
-}
-
-.menu-toggle[aria-checked="true"] {
-  color: var(--accent);
-}
-
-.menu-toggle[aria-checked="true"] .menu-check {
-  visibility: visible;
-  color: currentColor;
-}
-
 .menu-item-danger {
   color: var(--danger);
 }
@@ -2436,6 +2422,36 @@ html[data-theme="dark"] .toast.is-error {
 .storage-edit svg {
   width: 16px;
   height: 16px;
+}
+
+.storage-space-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.storage-space-actions .text-button {
+  min-height: 34px;
+  padding: 0 11px;
+}
+
+.space-watch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.space-watch input {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .storage-source {

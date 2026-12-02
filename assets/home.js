@@ -33,8 +33,6 @@ import {
     toastTimer: null,
     spaces: new Map(),
     unavailableSpaces: new Set(),
-    spaceDetails: new Map(),
-    reloadingSpace: false,
   };
 
   var VIEW_KEY = "grapho-library-view";
@@ -97,10 +95,6 @@ import {
     els.sortMenu = document.getElementById("sortMenu");
     els.libraryMenuButton = document.getElementById("libraryMenuButton");
     els.libraryMenu = document.getElementById("libraryMenu");
-    els.spaceRule = document.getElementById("spaceRule");
-    els.spaceLabel = document.getElementById("spaceLabel");
-    els.reloadSpace = document.getElementById("reloadSpace");
-    els.watchSpace = document.getElementById("watchSpace");
     els.emptyState = document.getElementById("emptyState");
     els.emptyTitle = document.getElementById("emptyTitle");
     els.emptyText = document.getElementById("emptyText");
@@ -246,17 +240,6 @@ import {
     });
 
     els.signOut.addEventListener("click", signOut);
-
-    els.reloadSpace.addEventListener("click", function () {
-      closeLibraryMenu();
-      els.libraryMenuButton.focus();
-      reloadSpaceFolder();
-    });
-    els.watchSpace.addEventListener("click", function () {
-      closeLibraryMenu();
-      els.libraryMenuButton.focus();
-      toggleSpaceWatch();
-    });
 
     els.extensionsButton.addEventListener("click", function () {
       closeLibraryMenu();
@@ -419,9 +402,6 @@ import {
       state.documents = Array.isArray(payload.documents) ? payload.documents : [];
       state.unavailableSpaces = new Set();
       var spaces = Array.isArray(payload.spaces) ? payload.spaces : [];
-      state.spaceDetails = new Map(spaces.map(function (space) {
-        return [space.id, space];
-      }));
       while (els.librarySpace.options.length > 2) els.librarySpace.remove(2);
       state.spaces = new Map(spaces.map(function (space) {
         var unavailable = space.available === false;
@@ -1451,7 +1431,6 @@ import {
   function openLibraryMenu() {
     closeCardMenus();
     closeSortMenu();
-    syncSpaceMenu();
     els.libraryMenu.hidden = false;
     els.libraryMenuButton.setAttribute("aria-expanded", "true");
   }
@@ -1462,134 +1441,6 @@ import {
     }
     els.libraryMenu.hidden = true;
     els.libraryMenuButton.setAttribute("aria-expanded", "false");
-  }
-
-  // Reload Space and its folder check belong to one Space, so the section only
-  // appears when the library is filtered to a Space with its own folder.
-  // General and main-folder Spaces have nothing to look in: their files are
-  // Grapho's own.
-  function syncSpaceMenu() {
-    var details = state.spaceDetails.get(state.space);
-    var reloadable = Boolean(
-      details && details.reloadable && !state.unavailableSpaces.has(state.space),
-    );
-    els.spaceRule.hidden = !reloadable;
-    els.spaceLabel.hidden = !reloadable;
-    els.reloadSpace.hidden = !reloadable;
-    els.watchSpace.hidden = !reloadable;
-    els.reloadSpace.disabled = state.reloadingSpace;
-    els.watchSpace.disabled = state.reloadingSpace;
-    els.watchSpace.setAttribute("aria-checked", String(Boolean(details && details.watch)));
-  }
-
-  function reloadableSpace() {
-    var details = state.spaceDetails.get(state.space);
-    return Boolean(
-      state.space &&
-        details &&
-        details.reloadable &&
-        !state.unavailableSpaces.has(state.space),
-    );
-  }
-
-  function spaceLabel() {
-    return state.spaces.get(state.space) || "this Space";
-  }
-
-  // Add Markdown files written into the Space's folder outside Grapho.
-  async function reloadSpaceFolder() {
-    if (!reloadableSpace() || state.reloadingSpace) {
-      return;
-    }
-    var id = state.space;
-    var name = spaceLabel();
-    state.reloadingSpace = true;
-    syncSpaceMenu();
-    try {
-      reportSpaceCheck(await checkSpaceFolder(id), name);
-    } catch (error) {
-      showToast(error.userMessage || "The Space folder couldn't be checked.", true);
-    } finally {
-      state.reloadingSpace = false;
-      syncSpaceMenu();
-    }
-  }
-
-  async function toggleSpaceWatch() {
-    if (!reloadableSpace() || state.reloadingSpace) {
-      return;
-    }
-    var id = state.space;
-    var name = spaceLabel();
-    var details = state.spaceDetails.get(id);
-    var watch = !details.watch;
-    state.reloadingSpace = true;
-    syncSpaceMenu();
-    try {
-      var answer = await request(
-        "/api/storage/spaces/" + encodeURIComponent(id) + "/watch",
-        { method: "PUT", body: { watch: watch } },
-      );
-      details.watch = Boolean(answer.watch);
-      if (details.watch) {
-        // Adopt what is already there now, then let page loads keep it current.
-        reportSpaceCheck(
-          await checkSpaceFolder(id),
-          name,
-          "Checking this Space when the library opens. ",
-        );
-      } else {
-        showToast("Stopped checking “" + name + "” for new files.");
-      }
-    } catch (error) {
-      showToast(
-        error.userMessage || "That Space couldn't be changed. Try again.",
-        true,
-      );
-    } finally {
-      state.reloadingSpace = false;
-      syncSpaceMenu();
-    }
-  }
-
-  // The answer is the same card summary the listing carries, so the library can
-  // put new documents in place without fetching the whole listing again.
-  async function checkSpaceFolder(id) {
-    var payload = await request(
-      "/api/storage/spaces/" + encodeURIComponent(id) + "/reload",
-      { method: "POST" },
-    );
-    var added = Array.isArray(payload.added) ? payload.added : [];
-    if (added.length > 0) {
-      var known = new Set(state.documents.map(function (document) {
-        return document.id;
-      }));
-      added.forEach(function (document) {
-        if (!known.has(document.id)) state.documents.push(document);
-      });
-      applySort();
-      await refreshAfterChange();
-    }
-    return {
-      added: added.length,
-      problems: Array.isArray(payload.problems) ? payload.problems : [],
-    };
-  }
-
-  function reportSpaceCheck(result, name, prefix) {
-    var label = "“" + name + "”";
-    var message;
-    if (result.added === 1) {
-      message = "Added 1 document to " + label + ".";
-    } else if (result.added > 1) {
-      message = "Added " + result.added + " documents to " + label + ".";
-    } else {
-      message = "No new documents in " + label + ".";
-    }
-    if (result.problems.length > 0) {
-      message += " " + result.problems.join(" ");
-    }
-    showToast((prefix || "") + message, result.problems.length > 0 && result.added === 0);
   }
 
   function chooseSort(sort) {
