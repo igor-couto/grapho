@@ -499,13 +499,15 @@ html[data-theme="dark"] .new-document-button:hover {
   gap: 10px;
 }
 
+/* The library search is squared: the Space picker and the search field share
+   the same plain rectangle instead of the rounded field used elsewhere. */
 .library-space-select {
   width: clamp(132px, 36vw, 170px);
   height: 44px;
   flex: 0 0 auto;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--surface);
   color: var(--ink);
   font-size: 13px;
@@ -516,6 +518,7 @@ html[data-theme="dark"] .new-document-button:hover {
   width: 100%;
   min-width: 0;
   max-width: 360px;
+  border-radius: 0;
 }
 
 .library {
