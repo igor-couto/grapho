@@ -517,6 +517,13 @@ hidden while the ghost stands in.
   above, so the heading can be moved down whole. `Shift+Enter` is still a hard
   break inside the heading. This is rich-text behavior only; Markdown source
   lines are plain blocks and keep their markers.
+- A block's vertical position never depends on its own text. Paragraphs are one
+  body line apart, and a blank paragraph keeps the gap above it and drops only
+  the gap it would leave below, so it is exactly one line tall. The caret Enter
+  moves onto a new line must be where the first typed character paints, and it
+  must not move when that character arrives: do not skip the gap above a blank
+  line in `layoutPass`, or the line drops a whole paragraph gap as typing starts.
+  Each Enter therefore adds exactly one body line of space.
 - Markdown line shortcuts work in the rendered editor: typing `- ` at the start
   of a block starts a bullet item, `# `, `## `, or `### ` starts Heading 1 to 3,
   and `--- ` turns the block into a divider and opens a paragraph below it. The

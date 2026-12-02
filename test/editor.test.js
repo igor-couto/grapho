@@ -1803,6 +1803,109 @@ test("writing: an empty document accepts the first keystroke", async () => {
   assertEqual(paintedText(0), "Hello", "painted text");
 });
 
+// The caret has to sit where the next character will be painted. A paragraph
+// opened by Enter starts one paragraph gap below the text above it, and that
+// gap must exist before the first character is typed; otherwise the line drops
+// by a line as soon as the writer starts the paragraph.
+test("writing: the paragraph Enter opens keeps its line when the first character is typed", async () => {
+  await load("<p>Hello</p>");
+  editor.collapseTo({ block: 0, offset: 5 });
+  editor.sync();
+  key("Enter");
+  const opened = { top: entry(1).top, caret: editor.caretGeometry() };
+  assertEqual(editor.getDocument().length, 2, "Enter opens a paragraph");
+  assertEqual(blockText(editor.getDocument()[1]), "", "the new paragraph starts empty");
+  const line = entry(0).lines[0].height;
+  assertClose(
+    opened.top,
+    entry(0).top + entry(0).height + line,
+    0.01,
+    "the new paragraph sits one paragraph gap below the text above it",
+  );
+
+  typeInput("W");
+  assertEqual(blockText(editor.getDocument()[1]), "W", "the character lands in the new paragraph");
+  assertEqual(paintedText(1), "W", "the paragraph paints the character");
+  const typed = { top: entry(1).top, caret: editor.caretGeometry() };
+  assertClose(typed.top, opened.top, 0.01, "the paragraph does not drop when it gets its first character");
+  assertClose(typed.caret.y, opened.caret.y, 0.01, "the caret stays on the line it typed on");
+  assertClose(
+    parseFloat(blockElement(1).style.top),
+    typed.top,
+    0.01,
+    "the painted block sits where the layout puts it",
+  );
+});
+
+test("writing: the paragraph below a heading does not drop when typed", async () => {
+  await load("<h2>A heading</h2>");
+  editor.collapseTo({ block: 0, offset: 9 });
+  editor.sync();
+  key("Enter");
+  const opened = { top: entry(1).top, caret: editor.caretGeometry() };
+  typeInput("B");
+  assertEqual(blockText(editor.getDocument()[1]), "B", "the character lands below the heading");
+  assertClose(entry(1).top, opened.top, 0.01, "the paragraph keeps its place below the heading");
+  assertClose(editor.caretGeometry().y, opened.caret.y, 0.01, "the caret stays on the typed line");
+});
+
+test("writing: typing into a blank line in the middle of the document does not move it", async () => {
+  await load("<p>one</p><p></p><p>three</p>");
+  editor.collapseTo({ block: 1, offset: 0 });
+  editor.sync();
+  const before = entry(1).top;
+  typeInput("tw");
+  assertEqual(blockText(editor.getDocument()[1]), "tw", "the text lands on the blank line");
+  assertClose(entry(1).top, before, 0.01, "the line does not move while it is typed on");
+});
+
+// Every paragraph break leaves one body line of white space, and a typed blank
+// line is one more line on top of that gap. Each Enter must therefore add
+// exactly one line; before, the first two Enters left the same space because
+// the empty paragraph and the gap above it occupied the same line.
+test("writing: every Enter adds exactly one body line of space", async () => {
+  const distances = [];
+  for (let enters = 1; enters <= 3; enters += 1) {
+    await load("<p>A</p>");
+    editor.collapseTo({ block: 0, offset: 1 });
+    editor.sync();
+    for (let index = 0; index < enters; index += 1) {
+      key("Enter");
+    }
+    typeInput("C");
+    const blocks = editor.getDocument();
+    const typed = entry(blocks.length - 1);
+    assertEqual(blockText(typed.block), "C", "the typed line comes after every Enter");
+    distances.push(typed.top - entry(0).top);
+  }
+
+  const line = entry(0).lines[0].height;
+  assertClose(distances[0], 2 * line, 0.01, "Enter leaves one paragraph gap before the typed line");
+  for (let index = 1; index < distances.length; index += 1) {
+    assertClose(
+      distances[index] - distances[index - 1],
+      line,
+      0.01,
+      `Enter number ${index + 1} adds one more line`,
+    );
+  }
+});
+
+test("writing: a blank line takes the paragraph gap above and one line of its own", async () => {
+  await load("<p>one</p><p>two</p>");
+  const line = entry(0).lines[0].height;
+  const plain = entry(1).top - entry(0).top;
+
+  await load("<p>one</p><p></p><p>two</p>");
+  const blank = entry(1);
+  const after = entry(2);
+  assertEqual(blank.lines.length, 1, "the blank paragraph paints one line");
+  assertEqual(blank.lines[0].fragments.length, 0, "the painted line holds no text");
+  assertClose(blank.top - entry(0).top, 2 * line, 0.01, "the blank line sits one paragraph gap below");
+  assertClose(after.top, blank.top + line, 0.01, "the next paragraph starts on the line after it");
+  assertClose(after.top - entry(0).top, plain + line, 0.01, "the blank paragraph adds exactly one body line");
+});
+
 test("caret: trailing spaces keep a usable caret and click boundary", async () => {
   await load("<p></p>");
   editor.insertText("word   ");

@@ -1287,10 +1287,14 @@ export function layoutDocument(blocks, columnWidth) {
   return layout;
 }
 
-// A blank line the writer typed with Enter is an empty paragraph. It is one
-// line of space, not a block with paragraph margins: suppressing those margins
-// makes it leave exactly one line, the same space as a blank line written with
-// Shift+Enter, instead of a line plus a paragraph gap on either side.
+// A blank line the writer typed with Enter is an empty paragraph. It keeps its
+// place in the flow like any other paragraph, but leaves no paragraph gap below
+// it, so it adds exactly one line of space instead of a line plus a gap.
+//
+// The gap above it must not depend on its own emptiness: the caret Enter moves
+// onto the new line has to stay there when the first character arrives. A blank
+// line that skipped the margin above would sit one line higher than the same
+// line once it holds text, and the text would jump a line down as it was typed.
 function isBlankLine(block) {
   return block.type === "p" && block.source !== true && blockText(block).length === 0;
 }
@@ -1394,11 +1398,10 @@ function layoutPass(blocks, columnWidth, obstacles, pinned) {
       continue;
     }
 
-    // A blank line adds no margin of its own; the margin the preceding block
-    // would leave above it belongs to the blank line's one line of space.
-    if (!blank) {
-      y += Math.max(previousAfter, index === 0 ? 0 : style.before);
-    }
+    // Every block, blank line included, starts after the gap the block above it
+    // leaves. A blank line then leaves no gap of its own (see previousAfter
+    // below), so it keeps exactly one line of space.
+    y += Math.max(previousAfter, index === 0 ? 0 : style.before);
 
     if (block.type === "code") {
       const code = layoutCodeBlock(block, columnWidth, y, style, obstacles);
@@ -1458,8 +1461,8 @@ function layoutPass(blocks, columnWidth, obstacles, pinned) {
         : null,
     });
     y += height;
-    // A blank line leaves no margin after it either; whatever follows keeps its
-    // own space above.
+    // A blank line leaves no paragraph gap below it; whatever follows keeps its
+    // own space above. Together with the gap above, that is its one line.
     previousAfter = blank ? 0 : style.after;
   }
 
