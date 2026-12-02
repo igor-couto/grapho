@@ -1588,8 +1588,15 @@ impl State {
                 old.filename.clone()
             }
             _ => {
-                FilenameSet::read(&folder)
-                    .await?
+                let mut filenames = FilenameSet::read(&folder).await?;
+                // Deleted documents can have no body left on disk, but their
+                // names are still in the index and cannot be reused here.
+                for (&other, metadata) in &self.index.documents {
+                    if other != id && self.folder_for(metadata.space_id) == folder.as_path() {
+                        filenames.reserve(&metadata.filename);
+                    }
+                }
+                filenames
                     .claim(&document.title, suffix, None, old_name)
                     .await?
             }

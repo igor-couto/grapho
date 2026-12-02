@@ -50,6 +50,13 @@ impl<'a> FilenameSet<'a> {
         Ok(Self { folder, taken })
     }
 
+    /// Keep a name the index already owns out of later claims. A deleted
+    /// document's body can be missing from disk, but its name still belongs to
+    /// the index, and two documents may never share one name in a folder.
+    pub(super) fn reserve(&mut self, name: &str) {
+        self.taken.insert(filename_key(name));
+    }
+
     /// Preserve a usable name on a move. On a rename, prefer the new title.
     /// A case-only change keeps the existing spelling so both names never
     /// alias the same file during the write and index commit.

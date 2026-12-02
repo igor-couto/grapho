@@ -161,6 +161,16 @@ impl Store {
             if let Some(id) = id {
                 let copy = async {
                     let mut filenames = FilenameSet::read(target).await?;
+                    // Documents that stay in the target folder keep their names
+                    // even when their bodies are missing, so never claim one.
+                    for entry in state.index.documents.values() {
+                        if entry.space_id != Some(id)
+                            && folder_for(&state.directory, &state.index.spaces, entry.space_id)
+                                == target
+                        {
+                            filenames.reserve(&entry.filename);
+                        }
+                    }
                     for metadata in index
                         .documents
                         .values_mut()
@@ -265,6 +275,15 @@ impl Store {
                 return Err(io::Error::other("Space folders resolve to the same location").into());
             }
             let mut filenames = FilenameSet::read(target).await?;
+            // A deleted document whose file is gone still owns its name, and a
+            // folder cannot hand it to another document.
+            for (&other, entry) in &state.index.documents {
+                if other != id
+                    && folder_for(&state.directory, &state.index.spaces, entry.space_id) == target
+                {
+                    filenames.reserve(&entry.filename);
+                }
+            }
             let filename = filenames
                 .claim(
                     &metadata.title,

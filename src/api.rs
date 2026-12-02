@@ -4670,6 +4670,175 @@ mod tests {
         fs::remove_dir_all(root).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn moving_a_document_never_reuses_a_deleted_document_filename() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root) = test_app(None).await;
+        let folder = root.join("notes");
+        fs::create_dir(&folder).await.unwrap();
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let storage = json_body(
+            request(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Notes", "folder": folder }),
+            ))
+            .await,
+        )
+        .await;
+        let space = storage["spaces"][0]["id"].as_str().unwrap().to_owned();
+
+        // A deleted document with no body left on disk still owns its name.
+        let doomed = json_body(
+            request(post_json(
+                &format!("/api/documents?space={space}"),
+                json!({}),
+            ))
+            .await,
+        )
+        .await;
+        let doomed_id = doomed["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            request(put_json(
+                &format!("/api/documents/{doomed_id}"),
+                json!({ "title": "Plot" }),
+            ))
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert!(folder.join("Plot.md").is_file());
+        assert_eq!(
+            request(delete_request(&format!("/api/documents/{doomed_id}")))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        fs::remove_file(folder.join("Plot.md")).await.unwrap();
+
+        // A General document with the same name, case aside, moves into the
+        // Space and must take a fresh filename.
+        let moved = json_body(request(post_json("/api/documents", json!({}))).await).await;
+        let moved_id = moved["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            request(put_json(
+                &format!("/api/documents/{moved_id}"),
+                json!({ "title": "plot" }),
+            ))
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(put_json(
+                &format!("/api/documents/{moved_id}/space"),
+                json!({ "space_id": space }),
+            ))
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(crate::store::INDEX_FILE)).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            index["documents"][moved_id.as_str()]["filename"],
+            json!("plot (2).md")
+        );
+        assert_eq!(
+            index["documents"][doomed_id.as_str()]["filename"],
+            json!("Plot.md")
+        );
+        assert!(folder.join("plot (2).md").is_file());
+
+        // The index written by the move passes the validation startup uses.
+        let reopened = Store::load(root.clone()).await.unwrap();
+        assert_eq!(reopened.list().await.len(), 1);
+        assert_eq!(reopened.list_deleted().await.len(), 1);
+
+        fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn renaming_a_document_never_reuses_a_deleted_document_filename() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root) = test_app(None).await;
+        let folder = root.join("notes");
+        fs::create_dir(&folder).await.unwrap();
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let storage = json_body(
+            request(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Notes", "folder": folder }),
+            ))
+            .await,
+        )
+        .await;
+        let space = storage["spaces"][0]["id"].as_str().unwrap().to_owned();
+
+        let doomed = json_body(
+            request(post_json(
+                &format!("/api/documents?space={space}"),
+                json!({}),
+            ))
+            .await,
+        )
+        .await;
+        let doomed_id = doomed["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            request(put_json(
+                &format!("/api/documents/{doomed_id}"),
+                json!({ "title": "Draft" }),
+            ))
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert!(folder.join("Draft.md").is_file());
+        assert_eq!(
+            request(delete_request(&format!("/api/documents/{doomed_id}")))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        fs::remove_file(folder.join("Draft.md")).await.unwrap();
+
+        let renamed = json_body(
+            request(post_json(
+                &format!("/api/documents?space={space}"),
+                json!({}),
+            ))
+            .await,
+        )
+        .await;
+        let renamed_id = renamed["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            request(put_json(
+                &format!("/api/documents/{renamed_id}"),
+                json!({ "title": "draft" }),
+            ))
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(crate::store::INDEX_FILE)).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            index["documents"][renamed_id.as_str()]["filename"],
+            json!("draft (2).md")
+        );
+        assert!(folder.join("draft (2).md").is_file());
+        assert!(Store::load(root.clone()).await.is_ok());
+
+        fs::remove_dir_all(root).await.unwrap();
+    }
+
     fn put_json(uri: &str, body: serde_json::Value) -> Request {
         Request::builder()
             .method("PUT")
