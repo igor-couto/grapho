@@ -119,7 +119,10 @@ boards open in Markdown when Boards is off.
 
 Enable **Draw** under **Extensions**, then choose **Drawing** in **New Document**.
 Use a mouse, pen, or finger to sketch, add shapes, connect them with arrows,
-or write text. Select an object to move it, or use the eraser to remove it.
+or write text. Select an object to move or resize it; the small circle above a
+selected shape, image, pencil stroke, or text turns it around its centre, and
+holding Shift while turning snaps to 15-degree steps. Use the eraser to remove
+objects.
 Paste an image, drag an image file onto the canvas, or use **Add image** to
 embed a picture at its original dimensions and quality. The saved drawing,
 including its embedded images, must fit within 24 MiB.

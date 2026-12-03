@@ -1,11 +1,16 @@
 import {
-  drawingTextLayout, elementBounds, hitTest, hitsSegment, moveElement, renderElement, resizeElement,
-  selectionHandles, simulatedPencilPressure, updatePencilStroke, DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
+  drawingTextLayout, elementAngle, elementBounds, elementCenter, elementWithAngle, elementWorldBounds,
+  elementWorldPoint, hitTest, hitsSegment, isRotatable, moveElement, renderElement, resizeElement,
+  resizeRotatedElement, selectionHandles, simulatedPencilPressure, updatePencilStroke,
+  DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
 } from "./draw-geometry.js";
 
 const BASE_SIZE = 1000;
 const MIN_COORDINATE = -MAX_COORDINATE;
 const SCENE_BOUNDS = { left: MIN_COORDINATE, top: MIN_COORDINATE, right: MAX_COORDINATE, bottom: MAX_COORDINATE };
+const ROTATION_HANDLE_OFFSET = 20; // screen pixels above the frame
+const ROTATION_HANDLE_RADIUS = 4.5;
+const ROTATION_SNAP = Math.PI / 12;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const samePoint = (a, b) => a[0] === b[0] && a[1] === b[1];
 
@@ -20,7 +25,7 @@ function newId() {
 }
 
 function unionBounds(elements) {
-  return elements.map(elementBounds).reduce((a, b) => ({
+  return elements.map(elementWorldBounds).reduce((a, b) => ({
     left: Math.min(a.left, b.left), top: Math.min(a.top, b.top),
     right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom),
   }));
@@ -139,24 +144,55 @@ export function createDrawingTools({
     onContextChange();
   }
 
-  function overlayRect(className, x, y, w, h) {
-    const rect = document.createElementNS(canvas.namespaceURI, "rect");
-    rect.setAttribute("class", className);
-    for (const [name, value] of Object.entries({ x, y, width: w, height: h })) rect.setAttribute(name, value);
-    overlay.append(rect);
-    return rect;
+  function overlayShape(tag, className, attributes, parent = overlay) {
+    const node = document.createElementNS(canvas.namespaceURI, tag);
+    node.setAttribute("class", className);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    parent.append(node);
+    return node;
+  }
+
+  function overlayRect(className, x, y, w, h, parent) {
+    return overlayShape("rect", className, { x, y, width: w, height: h }, parent);
+  }
+
+  function unitsPerPixel() {
+    const { width } = canvas.getBoundingClientRect();
+    return width ? viewBox.width / width : 1;
+  }
+
+  function rotationHandleLocal(element, scale = unitsPerPixel()) {
+    const box = elementBounds(element);
+    return [(box.left + box.right) / 2, box.top - (ROTATION_HANDLE_OFFSET + ROTATION_HANDLE_RADIUS) * scale];
   }
 
   function paintSelection(elements = selectedElements()) {
     overlay.replaceChildren();
     if (tool !== "select" || editing || !elements.length) return;
-    const { left, top, right, bottom } = unionBounds(elements);
-    overlayRect("drawing-selection-box", left, top, right - left, bottom - top);
-    if (elements.length !== 1) return;
-    const size = 8 * viewBox.width / canvas.getBoundingClientRect().width;
-    for (const { name, point: [x, y] } of selectionHandles(elements[0])) {
-      const handle = overlayRect("drawing-resize-handle", x - size / 2, y - size / 2, size, size);
+    const single = elements.length === 1 ? elements[0] : null;
+    const scale = unitsPerPixel();
+    const box = single ? elementBounds(single) : unionBounds(elements);
+    // A single element's frame follows its own rotation; a multiple selection
+    // keeps an upright frame around the union of the rotated shapes.
+    const frame = document.createElementNS(canvas.namespaceURI, "g");
+    overlay.append(frame);
+    const angle = single ? elementAngle(single) : 0;
+    if (angle) {
+      const [centerX, centerY] = elementCenter(single);
+      frame.setAttribute("transform", `rotate(${angle * 180 / Math.PI} ${centerX} ${centerY})`);
+    }
+    overlayRect("drawing-selection-box", box.left, box.top, box.right - box.left, box.bottom - box.top, frame);
+    if (!single) return;
+    const size = 8 * scale;
+    for (const { name, point: [x, y] } of selectionHandles(single)) {
+      const handle = overlayRect("drawing-resize-handle", x - size / 2, y - size / 2, size, size, frame);
       handle.dataset.handle = name;
+    }
+    if (isRotatable(single.type)) {
+      const [x, y] = rotationHandleLocal(single, scale);
+      overlayShape("circle", "drawing-rotation-handle", {
+        cx: x, cy: y, r: ROTATION_HANDLE_RADIUS * scale,
+      }, frame);
     }
   }
 
@@ -288,6 +324,9 @@ export function createDrawingTools({
     editor.style.top = top + "px";
     editor.style.width = Math.min(width - left, lineWidth * scale) + "px";
     editor.style.height = Math.min(height - top, (layout.height + 2) * scale) + "px";
+    const angle = elementAngle(editing);
+    editor.style.transformOrigin = `${layout.width / 2 * scale}px ${layout.height / 2 * scale}px`;
+    editor.style.transform = angle ? `rotate(${angle}rad)` : "";
   }
 
   function beginText(at, original) {
@@ -454,10 +493,26 @@ export function createDrawingTools({
   function startSelection(point, event, unitsPerPixel) {
     const originals = selectedElements();
     if (originals.length === 1) {
+      const original = originals[0];
+      if (isRotatable(original.type)) {
+        const [handleX, handleY] = rotationHandleLocal(original, unitsPerPixel);
+        const [worldX, worldY] = elementWorldPoint(original, [handleX, handleY]);
+        const radius = (event.pointerType === "touch" ? 18 : 10) * unitsPerPixel;
+        if (Math.hypot(point[0] - worldX, point[1] - worldY) <= radius) {
+          const center = elementCenter(original);
+          return {
+            kind: "rotate", original, center,
+            startPointerAngle: Math.atan2(point[1] - center[1], point[0] - center[0]),
+            startElementAngle: elementAngle(original),
+          };
+        }
+      }
       const radius = (event.pointerType === "touch" ? 14 : 7) * unitsPerPixel;
-      const handle = selectionHandles(originals[0]).find(({ point: [x, y] }) =>
-        Math.abs(x - point[0]) <= radius && Math.abs(y - point[1]) <= radius);
-      if (handle) return { kind: "resize", original: originals[0], handle };
+      const handle = selectionHandles(original).find(({ point: [x, y] }) => {
+        const [worldX, worldY] = elementWorldPoint(original, [x, y]);
+        return Math.abs(worldX - point[0]) <= radius && Math.abs(worldY - point[1]) <= radius;
+      });
+      if (handle) return { kind: "resize", original, handle };
     }
     const target = pick(point, (event.pointerType === "touch" ? 10 : 5) * unitsPerPixel);
     if (!target) {
@@ -611,7 +666,7 @@ export function createDrawingTools({
     const right = Math.max(x, point[0]), bottom = Math.max(y, point[1]);
     const ids = gesture.additive ? [...gesture.previousSelection] : [];
     for (const element of getElements()) {
-      const bounds = elementBounds(element);
+      const bounds = elementWorldBounds(element);
       if (bounds.left >= left && bounds.right <= right && bounds.top >= top && bounds.bottom <= bottom) ids.push(element.id);
     }
     updateSelection(ids);
@@ -655,6 +710,16 @@ export function createDrawingTools({
     }
     if (samePoint(gesture.last, point) && gesture.kind !== "shape") return;
     gesture.last = point;
+    if (gesture.kind === "rotate") {
+      const { original, center, startPointerAngle, startElementAngle } = gesture;
+      let angle = startElementAngle
+        + Math.atan2(point[1] - center[1], point[0] - center[0]) - startPointerAngle;
+      if (event.shiftKey) angle = Math.round(angle / ROTATION_SNAP) * ROTATION_SNAP;
+      gesture.preview = elementWithAngle(original, angle);
+      paintPreview(gesture.preview);
+      paintSelection([gesture.preview]);
+      return;
+    }
     const dx = point[0] - gesture.start[0], dy = point[1] - gesture.start[1];
     if (gesture.kind === "move") {
       gesture.preview = moveGroup(gesture.originals, gesture.bounds, dx, dy, view);
@@ -662,11 +727,17 @@ export function createDrawingTools({
       paintSelection(gesture.preview);
     } else if (gesture.kind === "resize") {
       const { original, handle } = gesture;
-      const nextPoint = [
+      const rotated = elementAngle(original) !== 0;
+      const nextPoint = rotated ? point : [
         clamp(handle.point[0] + dx, view.left, view.right),
         clamp(handle.point[1] + dy, view.top, view.bottom),
       ];
-      gesture.preview = samePoint(nextPoint, handle.point) ? original : resizeElement(original, handle.name, nextPoint, view);
+      const unchanged = rotated
+        ? samePoint(point, elementWorldPoint(original, handle.point))
+        : samePoint(nextPoint, handle.point);
+      gesture.preview = unchanged ? original
+        : rotated ? resizeRotatedElement(original, handle.name, nextPoint, SCENE_BOUNDS)
+          : resizeElement(original, handle.name, nextPoint, view);
       paintPreview(gesture.preview);
       paintSelection([gesture.preview]);
     } else if (gesture.kind === "shape") {
@@ -721,6 +792,8 @@ export function createDrawingTools({
       const moved = new Map(action.preview.map(element => [element.id, element]));
       commit(scene.map(element => moved.get(element.id) || element));
     } else if (action.kind === "resize" && action.preview && action.preview !== action.original) {
+      commit(scene.map(element => element.id === action.original.id ? action.preview : element));
+    } else if (action.kind === "rotate" && action.preview && action.preview !== action.original) {
       commit(scene.map(element => element.id === action.original.id ? action.preview : element));
     } else if (action.kind === "shape") {
       nodes.get(action.element.id).node.remove();

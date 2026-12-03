@@ -13,6 +13,14 @@ export function isStyledShape(type) {
   return type === "rectangle" || type === "diamond" || type === "ellipse";
 }
 
+export function isRotatable(type) {
+  return type === "text" || type === "pencil" || type === "image" || isStyledShape(type);
+}
+
+export function elementAngle(element) {
+  return Number.isFinite(element.angle) ? element.angle : 0;
+}
+
 function svg(tag, attributes) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
@@ -29,6 +37,56 @@ function boundsOf(points) {
     bottom = Math.max(bottom, y);
   }
   return { left, top, right, bottom };
+}
+
+function centerOf({ left, top, right, bottom }) {
+  return [(left + right) / 2, (top + bottom) / 2];
+}
+
+export function rotatePoint([x, y], [centerX, centerY], angle) {
+  if (!angle) return [x, y];
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const dx = x - centerX, dy = y - centerY;
+  return [centerX + dx * cos - dy * sin, centerY + dx * sin + dy * cos];
+}
+
+export function normalizeAngle(angle) {
+  let next = angle % (Math.PI * 2);
+  if (next <= -Math.PI) next += Math.PI * 2;
+  else if (next > Math.PI) next -= Math.PI * 2;
+  return next;
+}
+
+// A scene stores rotation around the element's own bounds centre, so the
+// element's coordinates and every other geometry helper stay unrotated.
+export function elementCenter(element) {
+  return centerOf(elementBounds(element));
+}
+
+export function elementWorldPoint(element, point) {
+  const angle = elementAngle(element);
+  return angle ? rotatePoint(point, elementCenter(element), angle) : point;
+}
+
+export function elementLocalPoint(element, point) {
+  const angle = elementAngle(element);
+  return angle ? rotatePoint(point, elementCenter(element), -angle) : point;
+}
+
+export function elementWorldBounds(element) {
+  const box = elementBounds(element);
+  const angle = elementAngle(element);
+  if (!angle) return box;
+  const center = centerOf(box);
+  return boundsOf(corners(box).map(point => rotatePoint(point, center, angle)));
+}
+
+export function elementWithAngle(element, angle) {
+  const next = { ...element };
+  const normalized = normalizeAngle(angle);
+  if (Math.abs(normalized) < 1e-9) delete next.angle;
+  else next.angle = normalized;
+  return next;
 }
 
 function arrowhead(kind, [x, y], [tipX, tipY], size) {
@@ -370,6 +428,11 @@ export function renderElement(element, unitsPerPixel = 1) {
     if (pattern === "dotted") node.setAttribute("stroke-dasharray", `0 ${size * 2.5}`);
     if (opacity !== undefined) node.setAttribute("opacity", opacity / 100);
   }
+  const angle = elementAngle(element);
+  if (angle) {
+    const [centerX, centerY] = elementCenter(element);
+    node.setAttribute("transform", `rotate(${angle * 180 / Math.PI} ${centerX} ${centerY})`);
+  }
   return node;
 }
 
@@ -445,6 +508,12 @@ function insidePolygon([x, y], points) {
 }
 
 export function hitsSegment(element, from, to, tolerance = 6) {
+  const angle = elementAngle(element);
+  if (angle) {
+    const center = elementCenter(element);
+    from = rotatePoint(from, center, -angle);
+    to = rotatePoint(to, center, -angle);
+  }
   const arrow = element.type === "arrow" ? arrowPaths(element) : null;
   const line = element.type === "line" ? lineOutline(element) : null;
   const box = arrow ? boundsOf(arrow.flat()) : line ? boundsOf(line) : elementBounds(element);
@@ -564,4 +633,36 @@ export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
     const yPart = spanY ? (y - fixedY) / spanY : xPart;
     return [Math.round(fixedX + xPart * (target[0] - fixedX)), Math.round(fixedY + yPart * (target[1] - fixedY))];
   });
+}
+
+const CORNER_HANDLES = ["nw", "ne", "se", "sw"];
+const OPPOSITE_HANDLE = { nw: "se", ne: "sw", se: "nw", sw: "ne" };
+
+function cornerFor(handle, box) {
+  return corners(box)[CORNER_HANDLES.indexOf(handle)];
+}
+
+// A rotated frame is resized in its own coordinates, then moved so the corner
+// opposite the dragged handle stays where it was on the page.
+export function resizeRotatedElement(element, handle, target, view = SQUARE_VIEW) {
+  const angle = elementAngle(element);
+  if (!angle || !OPPOSITE_HANDLE[handle]) return resizeElement(element, handle, target, view);
+  const box = elementBounds(element);
+  const center = centerOf(box);
+  const resized = resizeElement(element, handle, rotatePoint(target, center, -angle), view);
+  if (resized === element) return resized;
+  // Resizing keeps the opposite corner at the same coordinates, even when the
+  // dragged handle crosses it, so that point stays the page anchor.
+  const fixedLocal = cornerFor(OPPOSITE_HANDLE[handle], box);
+  const fixedWorld = rotatePoint(fixedLocal, center, angle);
+  const nextBox = elementBounds(resized);
+  const nextCenter = centerOf(nextBox);
+  const offset = rotatePoint([fixedLocal[0] - nextCenter[0], fixedLocal[1] - nextCenter[1]], [0, 0], angle);
+  let dx = Math.round(fixedWorld[0] - offset[0] - nextCenter[0]);
+  let dy = Math.round(fixedWorld[1] - offset[1] - nextCenter[1]);
+  const limit = DRAWING_COORDINATE_LIMIT;
+  dx = clamp(dx, -limit - nextBox.left, limit - nextBox.right);
+  dy = clamp(dy, -limit - nextBox.top, limit - nextBox.bottom);
+  if (!dx && !dy) return resized;
+  return transformPoints(resized, ([x, y]) => [x + dx, y + dy]);
 }

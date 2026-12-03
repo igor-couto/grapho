@@ -292,9 +292,10 @@ Version 11 stores the canvas pattern. Drawings without a background field use
 dots. Version 12 stores optional background and pattern colors. Each omitted
 color uses the current theme. Version 13 adds image corners, opacity, links,
 and crop insets in source pixels. Cropping clips the embedded image without
-rewriting its bitmap. The drawing page requests `?scene=true&version=13`
-and fits the saved scene on opening. Middle-button dragging and horizontal
-scrolling pan the viewport.
+rewriting its bitmap. Version 14 adds an optional rotation angle for text,
+shapes, pencil strokes, and images. The drawing page requests
+`?scene=true&version=14` and fits the saved scene on opening. Middle-button
+dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client
 could not represent.
@@ -306,6 +307,13 @@ the same history as drawing gestures, and layer order follows the scene array.
 `assets/draw-tools.js` previews pointer gestures and commits each finished
 edit once. Unfinished click-to-draw lines stay in the preview until the user
 finishes or closes the path. `assets/draw.js` owns history and serialized autosave.
+Selecting one text, shape, pencil stroke, or image paints a small rotation
+handle above its frame; dragging it turns the element around its bounds centre,
+Shift snaps to 15-degree steps, and resizing a turned element keeps the opposite
+corner fixed on the page. The angle is radians stored beside the unchanged
+coordinates, so rendering, picking, and marquee selection rotate the pointer's
+frame instead of rewriting the shape. Arrows and lines keep their endpoint
+handles and do not rotate.
 
 The home page shows documents as rows or as grid cards. A grid card leads with a
 miniature of the document's beginning. The miniature is not an image and is not

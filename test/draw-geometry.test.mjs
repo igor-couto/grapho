@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { elementBounds, hitsSegment, hitTest, moveElement, resizeElement, selectionHandles, simulatedPencilPressure } from "../assets/draw-geometry.js";
+import {
+  elementAngle, elementBounds, elementLocalPoint, elementWithAngle, elementWorldBounds, elementWorldPoint,
+  hitsSegment, hitTest, moveElement, normalizeAngle, resizeElement, resizeRotatedElement, rotatePoint,
+  selectionHandles, simulatedPencilPressure,
+} from "../assets/draw-geometry.js";
 
 test("an outlined shape can be selected inside, and only inside its actual contour", () => {
   const box = { start: [240, 200], end: [40, 100] };
@@ -146,4 +150,65 @@ test("line endpoints resize independently and keep their direction after crossin
   const arrow = { type: "arrow", start: [500, 80], end: [600, 250] };
   assert.deepEqual(selectionHandles(arrow).map(h => h.name), ["start", "end"]);
   assert.deepEqual(resizeElement(arrow, "end", [28.2, -20]), { ...arrow, end: [28, 0] });
+});
+
+function closeTo(actual, expected, tolerance = 0.001) {
+  return Math.abs(actual - expected) <= tolerance;
+}
+
+test("rotation math keeps angles bounded and leaves an unrotated element alone", () => {
+  const rectangle = { type: "rectangle", start: [100, 100], end: [200, 200] };
+  assert.equal(elementAngle(rectangle), 0);
+  assert.deepEqual(rotatePoint([200, 150], [150, 150], 0), [200, 150]);
+  const quarter = rotatePoint([200, 150], [150, 150], Math.PI / 2);
+  assert.ok(closeTo(quarter[0], 150) && closeTo(quarter[1], 200));
+  assert.equal(normalizeAngle(0), 0);
+  assert.equal(normalizeAngle(Math.PI), Math.PI);
+  assert.equal(normalizeAngle(-Math.PI), Math.PI);
+  assert.ok(closeTo(normalizeAngle(Math.PI * 3 / 2), -Math.PI / 2));
+  assert.ok(closeTo(normalizeAngle(-Math.PI * 3 / 2), Math.PI / 2));
+
+  const turned = elementWithAngle(rectangle, Math.PI / 2);
+  assert.equal(turned.angle, Math.PI / 2);
+  assert.equal(turned.start, rectangle.start);
+  assert.equal(rectangle.angle, undefined);
+  assert.equal(elementWithAngle(rectangle, Math.PI * 2).angle, undefined);
+  assert.equal(elementWithAngle(rectangle, Math.PI * 4 + 0.25).angle, 0.25);
+  const roundTrip = elementLocalPoint(turned, elementWorldPoint(turned, [130, 170]));
+  assert.ok(closeTo(roundTrip[0], 130) && closeTo(roundTrip[1], 170));
+});
+
+test("hit testing and world bounds follow a rotated element", () => {
+  const square = { type: "rectangle", start: [100, 100], end: [200, 200] };
+  assert.equal(hitTest(square, [100, 100], 0), true);
+  const turned = elementWithAngle(square, Math.PI / 4);
+  // The old top-left corner swings out of the rotated square.
+  assert.equal(hitTest(turned, [100, 100], 0), false);
+  // A rotated corner now sits at the top centre.
+  assert.equal(hitTest(turned, [150, 79.5], 1), true);
+  assert.equal(hitTest(turned, [150, 70], 1), false);
+  assert.equal(hitsSegment(turned, [40, 150], [260, 150], 0), true);
+  assert.equal(hitsSegment(turned, [40, 40], [260, 40], 0), false);
+  const world = elementWorldBounds(turned);
+  assert.ok(world.top < 80 && world.left < 80 && world.bottom > 220 && world.right > 220);
+  assert.deepEqual(elementWorldBounds(square), elementBounds(square));
+});
+
+test("rotated resizing holds the opposite corner in place on the page", () => {
+  const view = { left: -1000, top: -1000, right: 1000, bottom: 1000 };
+  const picture = elementWithAngle({ type: "image", start: [100, 100], end: [200, 200] }, 0.6);
+  const anchor = elementWorldPoint(picture, [100, 100]);
+  const larger = resizeRotatedElement(picture, "se", [340, 300], view);
+  const nextAnchor = elementWorldPoint(larger, [elementBounds(larger).left, elementBounds(larger).top]);
+  assert.ok(Math.hypot(nextAnchor[0] - anchor[0], nextAnchor[1] - anchor[1]) <= 2);
+  assert.ok(elementBounds(larger).right - elementBounds(larger).left > 100);
+  assert.equal(elementBounds(picture).right - elementBounds(picture).left, 100);
+
+  const crossed = resizeRotatedElement(picture, "se", [20, 20], view);
+  const crossedAnchor = elementWorldPoint(crossed, crossed.start);
+  assert.ok(Math.hypot(crossedAnchor[0] - anchor[0], crossedAnchor[1] - anchor[1]) <= 2);
+  assert.ok(elementBounds(crossed).right - elementBounds(crossed).left < 100);
+
+  const upright = { type: "rectangle", start: [100, 100], end: [200, 200] };
+  assert.deepEqual(resizeRotatedElement(upright, "se", [240, 260], view), resizeElement(upright, "se", [240, 260], view));
 });

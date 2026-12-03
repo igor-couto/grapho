@@ -21,7 +21,8 @@ const SIGNED_COORDINATE_VERSION: u32 = 10;
 const BACKGROUND_VERSION: u32 = 11;
 const BACKGROUND_COLOR_VERSION: u32 = 12;
 const IMAGE_OPTIONS_VERSION: u32 = 13;
-const SCENE_VERSION: u32 = IMAGE_OPTIONS_VERSION;
+const ROTATION_VERSION: u32 = 14;
+const SCENE_VERSION: u32 = ROTATION_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
@@ -76,6 +77,7 @@ impl DrawingBody {
                             points,
                             style: None,
                             pressures: Vec::new(),
+                            angle: None,
                         }
                     })
                     .collect();
@@ -140,6 +142,8 @@ enum DrawingElement {
         style: Option<ShapeStyle>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pressures: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
     },
     Rectangle(Endpoints),
     Diamond(Endpoints),
@@ -152,6 +156,8 @@ enum DrawingElement {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<TextStyle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
     },
     Image {
         id: Uuid,
@@ -166,6 +172,8 @@ enum DrawingElement {
         link: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         crop: Option<ImageCrop>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
     },
 }
 
@@ -215,6 +223,8 @@ struct Endpoints {
     vertices: Vec<Point>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    angle: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -329,6 +339,23 @@ fn is_hex_color(color: &str) -> bool {
         .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
 }
 
+/// A rotation is stored as radians, only exists once the scene version
+/// understands it, and stays at half a turn at most either way.
+fn is_valid_angle(angle: Option<f64>, version: u32) -> bool {
+    angle.is_none_or(|angle| {
+        version >= ROTATION_VERSION && angle.is_finite() && angle.abs() <= std::f64::consts::PI
+    })
+}
+
+/// Arrows and lines stay defined by their endpoints; among the endpoint
+/// shapes only the closed ones rotate.
+fn is_rotating_shape(element: &DrawingElement) -> bool {
+    matches!(
+        element,
+        DrawingElement::Rectangle(_) | DrawingElement::Diamond(_) | DrawingElement::Ellipse(_)
+    )
+}
+
 impl ShapeStyle {
     fn is_valid_for(&self, element: &DrawingElement, version: u32) -> bool {
         if version < SHAPE_STYLE_VERSION
@@ -414,6 +441,7 @@ impl DrawingScene {
                     points,
                     style,
                     pressures,
+                    angle,
                 } => (
                     id,
                     !points.is_empty()
@@ -421,6 +449,7 @@ impl DrawingScene {
                         && (pressures.is_empty()
                             || (version >= PENCIL_STYLE_VERSION
                                 && pressures.len() == points.len()))
+                        && is_valid_angle(*angle, version)
                         && style
                             .as_ref()
                             .is_none_or(|style| style.is_valid_for(element, version)),
@@ -439,6 +468,8 @@ impl DrawingScene {
                                 && matches!(element, DrawingElement::Line(_))
                                 && (!shape.closed || !shape.vertices.is_empty())
                                 && shape.vertices.iter().copied().all(on_canvas)))
+                        && is_valid_angle(shape.angle, version)
+                        && (shape.angle.is_none() || is_rotating_shape(element))
                         && shape
                             .style
                             .as_ref()
@@ -449,11 +480,13 @@ impl DrawingScene {
                     at,
                     text,
                     style,
+                    angle,
                 } => (
                     id,
                     version >= SQUARE_SCENE_VERSION
                         && on_canvas(*at)
                         && !text.is_empty()
+                        && is_valid_angle(*angle, version)
                         && style.as_ref().is_none_or(|style| {
                             version >= TEXT_STYLE_VERSION
                                 && style.stroke.as_deref().is_none_or(is_hex_color)
@@ -469,6 +502,7 @@ impl DrawingScene {
                     style,
                     link,
                     crop,
+                    angle,
                 } => (
                     id,
                     version >= IMAGE_VERSION
@@ -477,6 +511,7 @@ impl DrawingScene {
                         && start[0] < end[0]
                         && start[1] < end[1]
                         && alt.chars().count() <= 160
+                        && is_valid_angle(*angle, version)
                         && style.as_ref().is_none_or(|style| {
                             version >= IMAGE_OPTIONS_VERSION
                                 && style.opacity.is_none_or(|opacity| opacity <= 100)
@@ -577,6 +612,7 @@ impl DrawingData {
                             points,
                             style: None,
                             pressures: Vec::new(),
+                            angle: None,
                         }
                     })
                     .collect();

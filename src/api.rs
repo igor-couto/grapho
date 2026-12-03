@@ -3478,6 +3478,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawing_rotation_requires_version_14_and_round_trips_angles() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let id = Uuid::new_v4();
+        let path = format!("/api/documents/{id}/drawing");
+        let previous = format!("{path}?scene=true&version=13");
+        let current = format!("{path}?scene=true&version=14");
+        let image_src =
+            "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        let scene = json!({
+            "title": "Rotation", "version": 13,
+            "elements": [
+                { "id": Uuid::new_v4(), "type": "rectangle", "start": [0, 0], "end": [200, 100] },
+                { "id": Uuid::new_v4(), "type": "pencil", "points": [[10, 20], [40, 50]] },
+                { "id": Uuid::new_v4(), "type": "text", "at": [30, 40], "text": "Turned" },
+                {
+                    "id": Uuid::new_v4(), "type": "image", "start": [300, 200], "end": [420, 260],
+                    "src": image_src
+                }
+            ]
+        });
+        assert_eq!(
+            request(put_json(&format!("{path}?draft=true"), scene.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let mut upgraded = scene.clone();
+        upgraded["version"] = json!(14);
+        assert_eq!(json_body(request(get(&current)).await).await, upgraded);
+
+        let mut rotated = upgraded.clone();
+        rotated["elements"][0]["angle"] = json!(std::f64::consts::FRAC_PI_4);
+        rotated["elements"][1]["angle"] = json!(-1.5);
+        rotated["elements"][2]["angle"] = json!(std::f64::consts::PI);
+        rotated["elements"][3]["angle"] = json!(0.0);
+
+        for angle in [4.0, -4.0] {
+            let mut invalid = rotated.clone();
+            invalid["elements"][0]["angle"] = json!(angle);
+            assert_eq!(
+                request(put_json(&path, invalid)).await.status(),
+                StatusCode::BAD_REQUEST,
+                "angle {angle} is outside the half turn"
+            );
+        }
+        for kind in ["arrow", "line"] {
+            let mut invalid = rotated.clone();
+            invalid["elements"][0]["type"] = json!(kind);
+            assert_eq!(
+                request(put_json(&path, invalid)).await.status(),
+                StatusCode::BAD_REQUEST,
+                "an {kind} is defined by its endpoints and cannot rotate"
+            );
+        }
+        let mut older = rotated.clone();
+        older["version"] = json!(13);
+        assert_eq!(
+            request(put_json(&path, older)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        // Until something rotates, a version 13 client can still read the scene.
+        assert_eq!(json_body(request(get(&previous)).await).await, scene);
+        assert_eq!(
+            request(put_json(&path, rotated.clone())).await.status(),
+            StatusCode::OK
+        );
+
+        assert_eq!(json_body(request(get(&current)).await).await, rotated);
+        assert_eq!(request(get(&previous)).await.status(), StatusCode::CONFLICT);
+        let mut stale = rotated.clone();
+        stale["version"] = json!(13);
+        for older_client in [scene.clone(), stale] {
+            assert_eq!(
+                request(put_json(&path, older_client)).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+
+        let reopened = Store::load(directory.clone()).await.unwrap();
+        let restored = reopened.get(id).await.unwrap();
+        let stored =
+            serde_json::to_value(restored.drawing_data(Some(14)).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["version"], json!(14));
+        assert_eq!(stored["elements"], rotated["elements"]);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn private_routes_ask_for_a_password() {
         let (app, directory) = test_app(Some("a password long enough")).await;
 

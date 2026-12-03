@@ -5252,7 +5252,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=13").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=14").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
   await openBackground();
@@ -5307,7 +5307,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 13);
+  equal("the drawing file has the current scene version", disk.version, 14);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5460,6 +5460,32 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   function closeTo(actual, expected) {
     return actual?.length === 2 && actual.every((coordinate, index) => Math.abs(coordinate - expected[index]) <= 4);
   }
+  async function rotationPoints() {
+    return evaluate(cdp, `(() => {
+      const handle = document.querySelector("#drawingSelection .drawing-rotation-handle");
+      const frame = document.querySelector("#drawingSelection .drawing-selection-box");
+      if (!handle || !frame) return null;
+      const handlePoint = new DOMPoint(
+        Number(handle.getAttribute("cx")), Number(handle.getAttribute("cy")),
+      ).matrixTransform(handle.getScreenCTM());
+      const center = new DOMPoint(
+        Number(frame.getAttribute("x")) + Number(frame.getAttribute("width")) / 2,
+        Number(frame.getAttribute("y")) + Number(frame.getAttribute("height")) / 2,
+      ).matrixTransform(frame.getScreenCTM());
+      return {
+        handle: { x: handlePoint.x, y: handlePoint.y },
+        center: { x: center.x, y: center.y },
+        distance: Math.hypot(handlePoint.x - center.x, handlePoint.y - center.y),
+      };
+    })()`);
+  }
+  async function dragRotation(target, modifiers = 0) {
+    const points = await rotationPoints();
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, modifiers, ...points.handle });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, modifiers, ...target });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, modifiers, ...target });
+    return points;
+  }
 
   const shapes = [
     ["rectangle", [40, 60], [180, 140]],
@@ -5506,6 +5532,48 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await pressKey("z", "KeyZ", 90, 2);
   equal("undo restores the rectangle before resizing", JSON.stringify((await savedElements()).find((element) => element.id === rectangleId)), JSON.stringify(moved));
 
+  // A single selected shape offers Excalidraw's rotation handle above its frame.
+  await evaluate(cdp, `if (!document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
+  await gesture([170, 225]);
+  await waitForExpression(cdp, `Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle"))`, PAGE_TIMEOUT_MS);
+  check("a selected shape shows a rotation handle and its corner handles", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection .drawing-resize-handle")]
+      .map(handle => handle.dataset.handle);
+    return Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle")) && handles.join() === "nw,ne,se,sw";
+  })()`));
+  const snapPoints = await rotationPoints();
+  await dragRotation({
+    x: snapPoints.center.x + snapPoints.distance * 0.8,
+    y: snapPoints.center.y + snapPoints.distance * 0.55,
+  }, 8); // Shift
+  const snapped = (await savedElements()).find((element) => element.id === rectangleId);
+  const snappedSteps = snapped?.angle / (Math.PI / 12);
+  check("Shift snaps a rotation to 15 degree steps", snapped?.angle > 0
+    && Math.abs(snappedSteps - Math.round(snappedSteps)) < 1e-6, JSON.stringify(snapped));
+  await pressKey("z", "KeyZ", 90, 2);
+  const unturned = (await savedElements()).find((element) => element.id === rectangleId);
+  check("undo removes the angle instead of moving the shape", unturned?.angle === undefined
+    && closeTo(unturned.start, moved.start) && closeTo(unturned.end, moved.end), JSON.stringify(unturned));
+
+  const turnPoints = await rotationPoints();
+  await dragRotation({ x: turnPoints.center.x + turnPoints.distance, y: turnPoints.center.y });
+  const turned = (await savedElements()).find((element) => element.id === rectangleId);
+  check("dragging the rotation handle turns the shape a quarter turn around its centre",
+    Math.abs(turned?.angle - Math.PI / 2) < 0.02 && closeTo(turned.start, moved.start) && closeTo(turned.end, moved.end),
+    JSON.stringify(turned));
+  check("the turned shape and its selection frame paint the angle", await evaluate(cdp, `(() => {
+    const degrees = value => Number(/rotate\\(([-0-9.e]+)/.exec(value ?? "")?.[1]);
+    const shape = document.querySelector('[data-element-id="${rectangleId}"]');
+    const frame = document.querySelector("#drawingSelection > g");
+    return Math.abs(degrees(shape?.getAttribute("transform")) - 90) < 1
+      && Math.abs(degrees(frame?.getAttribute("transform")) - 90) < 1;
+  })()`));
+  await pressKey("z", "KeyZ", 90, 2);
+  check("undo removes the rotation", (await savedElements()).find((element) => element.id === rectangleId)?.angle === undefined);
+  await pressKey("Z", "KeyZ", 90, 10);
+  const retuned = (await savedElements()).find((element) => element.id === rectangleId);
+  check("redo restores the saved rotation", Math.abs(retuned?.angle - (turned?.angle ?? Infinity)) < 1e-9);
+
   await choose("text");
   await gesture([720, 820]);
   await waitForExpression(cdp, `document.activeElement?.id === "drawingTextEditor"`, PAGE_TIMEOUT_MS);
@@ -5546,6 +5614,10 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await gesture([730, 830]);
   check("selecting a drawing label shows its selection outline", await evaluate(cdp, `
     Number(document.querySelector("#drawingSelection .drawing-selection-box")?.getAttribute("x")) === ${label.at[0]}`));
+  check("a selected label offers rotation and no resize handles", await evaluate(cdp, `(() => {
+    return Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle"))
+      && !document.querySelector("#drawingSelection .drawing-resize-handle");
+  })()`));
 
   await choose("eraser");
   await gesture([275, 125], [710, 125]);
@@ -5560,6 +5632,10 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await cdp.send("Page.reload");
   const renderedIds = `[...document.querySelectorAll("#drawingInk [data-element-id]")].map((element) => element.dataset.elementId)`;
   await waitForExpression(cdp, `${saved} && ${renderedIds}.length > 0`, PAGE_TIMEOUT_MS);
+  check("a rotated shape reopens with its saved angle", await evaluate(cdp, `(() => {
+    const shape = document.querySelector('[data-element-id="${rectangleId}"]');
+    return Math.abs(Number(/rotate\\(([-0-9.e]+)/.exec(shape?.getAttribute("transform") ?? "")?.[1]) - 90) < 1;
+  })()`));
   equal("a mixed drawing reopens with the saved objects in order", JSON.stringify(await evaluate(cdp, renderedIds)), JSON.stringify(erased.map(({ id }) => id)));
   equal("a reopened text object renders its edited label", await evaluate(cdp, `document.querySelector("#drawingInk text")?.textContent`), "Revised label");
   async function moreAction(action) {
@@ -5644,6 +5720,8 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     && arrow.style.stroke === "#d94b58" && arrow.style.pattern === "dashed", JSON.stringify(arrow));
   await choose("select");
   await gesture([990, 430]);
+  check("a selected arrow offers no rotation handle", await evaluate(cdp,
+    `!document.querySelector("#drawingSelection .drawing-rotation-handle")`));
   await chooseHead("end", "none");
   const updatedArrow = (await savedElements()).find(({ id }) => id === arrow.id);
   check("selecting the elbow route allows editing its arrowheads", updatedArrow?.style?.end_head === "none");
@@ -6089,6 +6167,8 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
 
   const imageCenter = copy.start.map((value, index) => (value + copy.end[index]) / 2);
   await gesture(imageCenter);
+  check("a selected image offers the rotation handle", await evaluate(cdp,
+    `Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle"))`));
   check("clicking an image shows Edges, Opacity, Layers and the four image actions", await evaluate(cdp, `(() => {
     const panel = document.getElementById("drawingStylePanel");
     const actions = document.getElementById("drawingImageActions");
