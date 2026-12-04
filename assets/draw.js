@@ -1,11 +1,12 @@
 import { createDrawingTools } from "./draw-tools.js";
 import { createDrawingStyle } from "./draw-style.js";
 import { createDrawingImageActions } from "./draw-image.js";
+import { DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardText, encodeDrawingClipboard } from "./draw-clipboard.js";
 import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 
 const DEFAULT_TITLE = "Untitled drawing";
 const DEFAULT_BACKGROUND = { pattern: "dots", color: null, patternColor: null };
-const SCENE_VERSION = 14;
+const SCENE_VERSION = 15;
 const MAX_DRAWING_REQUEST = 24 * 1024 * 1024; // Match the API body limit.
 const HISTORY_LIMIT = 100;
 const library = document.getElementById("drawingLibraryLink");
@@ -57,6 +58,8 @@ let savedElements = [];
 let savedBackground = DEFAULT_BACKGROUND;
 let savePromise = null;
 let imageImport = null;
+let pastedPayload = null;
+let pasteCount = 0;
 let saveTimer;
 
 const tools = createDrawingTools({
@@ -66,6 +69,7 @@ const tools = createDrawingTools({
   isReady: () => loaded,
   styleFor: type => shapeStyle.styleFor(type),
   onContextChange: updateControls,
+  onToolChange: showActiveTool,
   onDraftChange: () => {
     syncUnloadGuard();
     updateSaveStatus();
@@ -128,18 +132,60 @@ canvas.addEventListener("drop", event => {
 });
 
 document.addEventListener("copy", event => {
-  if (!acceptsDrawingCommand(event) || !event.clipboardData || document.getSelection()?.isCollapsed === false) return;
-  const selected = tools.selectedElements();
-  if (selected.length !== 1 || selected[0].type !== "image") return;
-  const image = document.createElement("img");
-  image.src = selected[0].src;
-  image.alt = selected[0].alt;
-  event.clipboardData.setData("text/html", image.outerHTML);
+  if (!acceptsDrawingCommand(event) || !event.clipboardData) return;
+  if (!writeDrawingSelection(event.clipboardData)) return;
   event.preventDefault();
 });
 
+document.addEventListener("cut", event => {
+  if (!acceptsDrawingCommand(event) || !event.clipboardData) return;
+  if (!writeDrawingSelection(event.clipboardData)) return;
+  event.preventDefault();
+  tools.removeSelection();
+});
+
+function writeDrawingSelection(clipboard) {
+  // A DOM text selection, such as in the title field, keeps the browser's copy.
+  if (document.getSelection()?.isCollapsed === false) return false;
+  const selected = tools.selectedElements();
+  if (!selected.length) return false;
+  const payload = encodeDrawingClipboard(selected);
+  if (!payload) return false;
+  clipboard.setData(DRAWING_CLIPBOARD_TYPE, payload);
+  const text = drawingClipboardText(selected);
+  if (text) clipboard.setData("text/plain", text);
+  // A copied picture also has to leave Draw as a picture: the rich editor
+  // understands an embedded <img>. The private type above keeps the drawing
+  // object's crop and turn for a paste back into a drawing.
+  if (selected.length === 1 && selected[0].type === "image") {
+    const image = document.createElement("img");
+    image.src = selected[0].src;
+    image.alt = selected[0].alt;
+    clipboard.setData("text/html", image.outerHTML);
+  }
+  // A new copy starts a new paste run.
+  pastedPayload = null;
+  pasteCount = 0;
+  return true;
+}
+
 document.addEventListener("paste", event => {
   if (!acceptsDrawingCommand(event) || !event.clipboardData || imageImport) return;
+  const payload = event.clipboardData.getData(DRAWING_CLIPBOARD_TYPE);
+  const elements = decodeDrawingClipboard(payload, MAX_DRAWING_REQUEST);
+  if (elements) {
+    event.preventDefault();
+    // Pasting the same selection again steps down and right instead of putting
+    // every copy on the same spot.
+    if (payload === pastedPayload) pasteCount += 1;
+    else {
+      pastedPayload = payload;
+      pasteCount = 1;
+    }
+    activateTool("select");
+    tools.pasteElements(elements, 16 * pasteCount);
+    return;
+  }
   const image = prepareClipboardImage(event.clipboardData, MAX_DRAWING_REQUEST);
   if (!image) return;
   event.preventDefault();
@@ -174,13 +220,16 @@ function showImageError(message) {
   imageError.hidden = false;
 }
 
-function activateTool(name) {
-  if (!loaded) return;
-  tools.setTool(name);
+function showActiveTool(name) {
   shapeStyle.update();
   for (const button of toolButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.drawTool === name));
   }
+}
+
+function activateTool(name) {
+  if (!loaded) return;
+  tools.setTool(name);
   closeMenu();
 }
 

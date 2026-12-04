@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DRAWING_CLIPBOARD_TYPE } from "../assets/draw-clipboard.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const CHROME_START_TIMEOUT_MS = 20000;
@@ -5252,7 +5253,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=14").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=15").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
   await openBackground();
@@ -5307,7 +5308,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 14);
+  equal("the drawing file has the current scene version", disk.version, 15);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5607,6 +5608,26 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await pressKey("a", "KeyA", 65, 2);
   await cdp.send("Input.insertText", { text: "Revised label" });
   await pressKey("Enter", "Enter", 13, 2);
+
+  // Finishing a label by clicking the background hands the canvas back to
+  // Select, so the writer does not have to press V after typing.
+  await choose("text");
+  await gesture([180, 700]);
+  await waitForExpression(cdp, `document.activeElement?.id === "drawingTextEditor"`, PAGE_TIMEOUT_MS);
+  await cdp.send("Input.insertText", { text: "Finished by the background" });
+  await gesture([1080, 300]);
+  const afterBackground = await savedElements();
+  check("clicking the background finishes a label and returns to Select", await evaluate(cdp, `(() => {
+    return document.getElementById("drawingTextEditor").hidden
+      && document.getElementById("drawingCanvas").dataset.tool === "select"
+      && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "select";
+  })()`));
+  const backgroundLabels = afterBackground.filter(({ type }) => type === "text");
+  check("the background click saves that label and starts no other text",
+    backgroundLabels.length === 2
+      && backgroundLabels.some((element) => element.text === "Finished by the background"),
+    JSON.stringify(backgroundLabels));
+
   const beforeErase = await savedElements();
   equal("editing a label preserves its identity", beforeErase.find((element) => element.id === label?.id)?.text, "Revised label");
 
@@ -5614,10 +5635,60 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await gesture([730, 830]);
   check("selecting a drawing label shows its selection outline", await evaluate(cdp, `
     Number(document.querySelector("#drawingSelection .drawing-selection-box")?.getAttribute("x")) === ${label.at[0]}`));
-  check("a selected label offers rotation and no resize handles", await evaluate(cdp, `(() => {
+  check("a selected label offers rotation and four corner handles", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection .drawing-resize-handle")]
+      .map(handle => handle.dataset.handle);
     return Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle"))
-      && !document.querySelector("#drawingSelection .drawing-resize-handle");
+      && handles.join() === "nw,ne,se,sw";
   })()`));
+
+  // A text corner drag scales the label's font size and keeps the opposite
+  // corner fixed, the way every other resizable object resizes.
+  const labelBox = await evaluate(cdp, `(() => {
+    const box = document.querySelector("#drawingSelection .drawing-selection-box");
+    return {
+      x: Number(box.getAttribute("x")), y: Number(box.getAttribute("y")),
+      width: Number(box.getAttribute("width")), height: Number(box.getAttribute("height")),
+    };
+  })()`);
+  await gesture(
+    [labelBox.x + labelBox.width, labelBox.y + labelBox.height],
+    [labelBox.x + labelBox.width * 1.6, labelBox.y + labelBox.height * 1.6],
+  );
+  const grownLabel = (await savedElements()).find(({ id }) => id === label?.id);
+  check("dragging a text corner grows its font and holds the opposite corner",
+    grownLabel?.scale > 1.4 && closeTo(grownLabel.at, label.at), JSON.stringify(grownLabel));
+  check("the grown label paints at its scaled font size", await evaluate(cdp, `
+    Number(document.querySelector('[data-element-id="${label?.id}"]')?.getAttribute("font-size")) > 30`));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo removes the text scale", (await savedElements()).find(({ id }) => id === label?.id)?.scale, undefined);
+
+  // Alt scales around the label's centre, so the frame grows from both sides.
+  await gesture([730, 830]);
+  const centerBefore = await evaluate(cdp, `(() => {
+    const box = document.querySelector("#drawingSelection .drawing-selection-box");
+    return {
+      x: Number(box.getAttribute("x")) + Number(box.getAttribute("width")) / 2,
+      y: Number(box.getAttribute("y")) + Number(box.getAttribute("height")) / 2,
+    };
+  })()`);
+  await gesture(
+    [labelBox.x + labelBox.width, labelBox.y + labelBox.height],
+    [labelBox.x + labelBox.width * 1.8, labelBox.y + labelBox.height * 1.8], 1,
+  );
+  const centeredBox = await evaluate(cdp, `(() => {
+    const box = document.querySelector("#drawingSelection .drawing-selection-box");
+    return {
+      x: Number(box.getAttribute("x")) + Number(box.getAttribute("width")) / 2,
+      y: Number(box.getAttribute("y")) + Number(box.getAttribute("height")) / 2,
+    };
+  })()`);
+  const centeredLabel = (await savedElements()).find(({ id }) => id === label?.id);
+  check("Alt resizing a label keeps its centre and grows the font",
+    Math.abs(centeredBox.x - centerBefore.x) <= 2 && Math.abs(centeredBox.y - centerBefore.y) <= 2
+      && centeredLabel?.scale > 1.5, JSON.stringify({ centerBefore, centeredBox, scale: centeredLabel?.scale }));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo removes the centred text scale", (await savedElements()).find(({ id }) => id === label?.id)?.scale, undefined);
 
   await choose("eraser");
   await gesture([275, 125], [710, 125]);
@@ -6231,6 +6302,50 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     const bounds = actions.getBoundingClientRect();
     return !actions.hidden && bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
   })()`));
+
+  // Copy, cut, and paste carry every drawing object, not only images.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await waitForExpression(cdp, "innerWidth === 1280", PAGE_TIMEOUT_MS);
+  await choose("select");
+  await moreAction("select-all");
+  const clipboardFlavours = await evaluate(cdp, `(() => {
+    const clipboard = new DataTransfer();
+    document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+    return { types: [...clipboard.types], text: clipboard.getData("text/plain") };
+  })()`);
+  check("copying drawing objects writes the private clipboard type",
+    clipboardFlavours.types.includes(DRAWING_CLIPBOARD_TYPE), JSON.stringify(clipboardFlavours.types));
+  check("copying a selection exposes its labels as plain text",
+    clipboardFlavours.text.includes("Revised label"), JSON.stringify(clipboardFlavours.text));
+  const beforePaste = (await getScene()).elements;
+  await pressKey("c", "KeyC", 67, 2);
+  await pressKey("v", "KeyV", 86, 2);
+  await waitForExpression(
+    cdp,
+    `document.querySelectorAll("#drawingInk [data-element-id]").length === ${beforePaste.length * 2}`,
+    PAGE_TIMEOUT_MS,
+  );
+  const afterPaste = await savedElements();
+  check("Ctrl+C and Ctrl+V paste every selected object with a fresh ID",
+    afterPaste.length === beforePaste.length * 2
+      && new Set(afterPaste.map(({ id }) => id)).size === afterPaste.length,
+    JSON.stringify({ before: beforePaste.length, after: afterPaste.length }));
+  const withoutPosition = ({ id, start, end, at, points, vertices, ...rest }) => rest;
+  const content = elements => elements.map(element => JSON.stringify(withoutPosition(element))).sort().join("|");
+  check("a pasted object keeps its type, style, and content",
+    content(afterPaste.slice(beforePaste.length)) === content(beforePaste));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo removes a whole paste in one step", JSON.stringify(await savedElements()), JSON.stringify(beforePaste));
+
+  await moreAction("select-all");
+  await pressKey("x", "KeyX", 88, 2);
+  equal("Ctrl+X removes the selected drawing objects", (await savedElements()).length, 0);
+  await pressKey("v", "KeyV", 86, 2);
+  const afterCut = await savedElements();
+  check("a cut selection pastes back with fresh IDs",
+    afterCut.length === beforePaste.length
+      && afterCut.every(({ id }) => !beforePaste.some(original => original.id === id)),
+    JSON.stringify({ expected: beforePaste.length, got: afterCut.length }));
 }
 
 async function checkSpaces(cdp, base, dataDir) {

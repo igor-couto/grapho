@@ -40,6 +40,7 @@ pub fn find(path: &str) -> Option<Asset> {
         "board.js" => script(include_bytes!("../assets/board.js")),
         "board-drag.js" => script(include_bytes!("../assets/board-drag.js")),
         "board-markdown.js" => script(include_bytes!("../assets/board-markdown.js")),
+        "draw-clipboard.js" => script(include_bytes!("../assets/draw-clipboard.js")),
         "draw.js" => script(include_bytes!("../assets/draw.js")),
         "draw-geometry.js" => script(include_bytes!("../assets/draw-geometry.js")),
         "draw-style.js" => script(include_bytes!("../assets/draw-style.js")),

@@ -1,7 +1,7 @@
 import {
   drawingTextLayout, elementAngle, elementBounds, elementCenter, elementWithAngle, elementWorldBounds,
   elementWorldPoint, hitTest, hitsSegment, isRotatable, moveElement, renderElement, resizeElement,
-  resizeRotatedElement, selectionHandles, simulatedPencilPressure, updatePencilStroke,
+  resizeRotatedElement, resizeTextCentered, selectionHandles, simulatedPencilPressure, updatePencilStroke,
   DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
 } from "./draw-geometry.js";
 
@@ -61,7 +61,7 @@ function shapeEnd(type, start, end, constrain, view) {
 
 export function createDrawingTools({
   canvas, ink, getElements, commit, onContextChange = () => {}, onDraftChange = () => {},
-  isReady = () => true, styleFor = () => undefined,
+  onToolChange = () => {}, isReady = () => true, styleFor = () => undefined,
 }) {
   const overlay = document.getElementById("drawingSelection");
   const editor = document.getElementById("drawingTextEditor");
@@ -433,6 +433,7 @@ export function createDrawingTools({
     canvas.dataset.tool = next;
     if (pendingLine) paintLinePreview();
     else paintSelection();
+    onToolChange(next);
   }
 
   function clearSelection() {
@@ -462,6 +463,26 @@ export function createDrawingTools({
     if (!commit([...getElements(), ...copies])) return false;
     updateSelection(copies.map(element => element.id));
     paintSelection(copies);
+    return true;
+  }
+
+  // Pasted elements arrive without ids. A copy that is already on screen lands
+  // beside its source, the way Duplicate does; one that would land off screen,
+  // such as a copy from another drawing, is centred in the current view so the
+  // paste is never invisible.
+  function pasteElements(elements, offset = 16) {
+    cancel();
+    if (!elements.length) return false;
+    const copies = elements.map(element => ({ ...element, id: newId() }));
+    const bounds = unionBounds(copies);
+    const visible = bounds.left >= view.left && bounds.right <= view.right
+      && bounds.top >= view.top && bounds.bottom <= view.bottom;
+    const dx = visible ? offset : Math.round((view.left + view.right - bounds.left - bounds.right) / 2);
+    const dy = visible ? offset : Math.round((view.top + view.bottom - bounds.top - bounds.bottom) / 2);
+    const placed = moveGroup(copies, bounds, dx, dy, view);
+    if (!commit([...getElements(), ...placed])) return false;
+    updateSelection(placed.map(element => element.id));
+    paintSelection(placed);
     return true;
   }
 
@@ -619,6 +640,9 @@ export function createDrawingTools({
       beginPan(event);
       return;
     }
+    // Remember the label being written before the press commits it. A press on
+    // the background then ends the text pass and hands the canvas to Select.
+    const editingId = editing?.id;
     finishText();
     // Leave the active input so the drawing's shortcuts receive the next key.
     document.activeElement?.blur();
@@ -629,8 +653,18 @@ export function createDrawingTools({
     let action;
     if (tool === "text") {
       const target = pick(point, 3 * unitsPerPixel);
-      beginText(point, target?.type === "text" ? target : null);
-      return;
+      if (target?.type === "text" && target.id !== editingId) {
+        beginText(point, target);
+        return;
+      }
+      if (editingId === undefined) {
+        beginText(point, null);
+        return;
+      }
+      // Clicking the background after writing finishes the label and returns to
+      // Select, so the writer does not have to press V afterwards. This press
+      // then behaves like an ordinary Select click on the background.
+      setTool("select");
     }
     if (pendingLine) {
       action = { kind: "line-point" };
@@ -727,15 +761,18 @@ export function createDrawingTools({
       paintSelection(gesture.preview);
     } else if (gesture.kind === "resize") {
       const { original, handle } = gesture;
+      // Alt drags a label around its centre instead of its opposite corner.
+      const centered = original.type === "text" && event.altKey;
       const rotated = elementAngle(original) !== 0;
       const nextPoint = rotated ? point : [
         clamp(handle.point[0] + dx, view.left, view.right),
         clamp(handle.point[1] + dy, view.top, view.bottom),
       ];
-      const unchanged = rotated
+      const unchanged = centered || rotated
         ? samePoint(point, elementWorldPoint(original, handle.point))
         : samePoint(nextPoint, handle.point);
       gesture.preview = unchanged ? original
+        : centered ? resizeTextCentered(original, handle.name, point)
         : rotated ? resizeRotatedElement(original, handle.name, nextPoint, SCENE_BOUNDS)
           : resizeElement(original, handle.name, nextPoint, view);
       paintPreview(gesture.preview);
@@ -845,8 +882,8 @@ export function createDrawingTools({
 
   canvas.dataset.tool = tool;
   return {
-    setTool, render, fitViewport, removeSelection, duplicateSelection, clearSelection, selectAll, cancel, finishText,
-    selectedElements, addImage, imagePlacement, finishLine, paintLinePreview, getTool: () => tool,
+    setTool, render, fitViewport, removeSelection, duplicateSelection, pasteElements, clearSelection, selectAll, cancel,
+    finishText, selectedElements, addImage, imagePlacement, finishLine, paintLinePreview, getTool: () => tool,
     hasSelection: () => selected.size > 0,
     getEditingText: () => editing,
     setEditingTextStyle,

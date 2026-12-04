@@ -1,10 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  elementAngle, elementBounds, elementLocalPoint, elementWithAngle, elementWorldBounds, elementWorldPoint,
-  hitsSegment, hitTest, moveElement, normalizeAngle, resizeElement, resizeRotatedElement, rotatePoint,
+  drawingTextLayout, elementAngle, elementBounds, elementLocalPoint, elementWithAngle, elementWorldBounds, elementWorldPoint,
+  hitsSegment, hitTest, moveElement, normalizeAngle, resizeElement, resizeRotatedElement, resizeTextCentered, rotatePoint,
   selectionHandles, simulatedPencilPressure,
 } from "../assets/draw-geometry.js";
+
+// The geometry module measures text with a canvas, which Node does not have.
+// This stub gives every character half the font size in width so scaling can be
+// checked without a browser.
+globalThis.document ??= {
+  createElement: () => {
+    const context = {
+      font: "",
+      measureText(text) {
+        return { width: text.length * (Number.parseFloat(context.font) || 0) / 2 };
+      },
+    };
+    return { getContext: () => context };
+  },
+};
 
 test("an outlined shape can be selected inside, and only inside its actual contour", () => {
   const box = { start: [240, 200], end: [40, 100] };
@@ -211,4 +226,78 @@ test("rotated resizing holds the opposite corner in place on the page", () => {
 
   const upright = { type: "rectangle", start: [100, 100], end: [200, 200] };
   assert.deepEqual(resizeRotatedElement(upright, "se", [240, 260], view), resizeElement(upright, "se", [240, 260], view));
+});
+
+test("a text label offers four corner handles and resizes by its font scale", () => {
+  // Five characters at the small preset measure 60 by 30.
+  const text = { type: "text", at: [100, 100], text: "Hello" };
+  assert.deepEqual(selectionHandles(text).map(handle => handle.name), ["nw", "ne", "se", "sw"]);
+  assert.deepEqual(elementBounds(text), { left: 100, top: 100, right: 160, bottom: 130 });
+  assert.equal(drawingTextLayout(text).fontSize, 24);
+
+  const larger = resizeElement(text, "se", [220, 160]);
+  assert.equal(larger.scale, 2);
+  assert.deepEqual(larger.at, [100, 100]);
+  assert.deepEqual(elementBounds(larger), { left: 100, top: 100, right: 220, bottom: 160 });
+  assert.equal(drawingTextLayout(larger).fontSize, 48);
+
+  const smaller = resizeElement(text, "nw", [130, 115]);
+  assert.equal(smaller.scale, 0.5);
+  assert.deepEqual(smaller.at, [130, 115]);
+  assert.deepEqual(elementBounds(smaller), { left: 130, top: 115, right: 160, bottom: 130 });
+
+  // Growing the preset first multiplies the label's base size.
+  const largePreset = resizeElement({ ...text, style: { font_size: "xl" } }, "se", [400, 250]);
+  assert.equal(largePreset.scale, 2);
+  assert.equal(drawingTextLayout(largePreset).fontSize, 120);
+});
+
+test("text resizing keeps the opposite corner fixed and stays inside the drag limits", () => {
+  const text = { type: "text", at: [100, 100], text: "Hello" };
+  for (const [handle, target, fixed] of [
+    ["se", [220, 160], [100, 100]],
+    ["ne", [220, 40], [100, 130]],
+    ["sw", [-20, 160], [160, 100]],
+    ["nw", [-20, 40], [160, 130]],
+  ]) {
+    const resized = resizeElement(text, handle, target);
+    const box = elementBounds(resized);
+    const corner = {
+      nw: [box.left, box.top], ne: [box.right, box.top],
+      se: [box.right, box.bottom], sw: [box.left, box.bottom],
+    }[handle === "se" ? "nw" : handle === "nw" ? "se" : handle === "ne" ? "sw" : "ne"];
+    assert.ok(Math.hypot(corner[0] - fixed[0], corner[1] - fixed[1]) <= 1, handle);
+  }
+
+  // A label cannot be dragged smaller or larger than the stored scale range.
+  const tiny = resizeElement(text, "se", [0, 0]);
+  assert.equal(tiny.scale, 0.25);
+  const huge = resizeElement(text, "se", [1000, 1000]);
+  assert.ok(huge.scale <= 16 && huge.scale > 2);
+});
+
+test("Alt resizing keeps the label's centre and works on a turned label", () => {
+  const text = { type: "text", at: [100, 100], text: "Hello" };
+  const center = [(100 + 160) / 2, (100 + 130) / 2];
+  const larger = resizeTextCentered(text, "se", [220, 160]);
+  assert.equal(larger.scale, 3);
+  const box = elementBounds(larger);
+  assert.deepEqual([(box.left + box.right) / 2, (box.top + box.bottom) / 2], center);
+  assert.deepEqual([box.left, box.top], [40, 70]);
+
+  const turned = elementWithAngle(text, 0.6);
+  const anchor = elementWorldPoint(turned, [100, 100]);
+  const resized = resizeRotatedElement(turned, "se", [340, 300], { left: -1000, top: -1000, right: 1000, bottom: 1000 });
+  const nextAnchor = elementWorldPoint(resized, [elementBounds(resized).left, elementBounds(resized).top]);
+  assert.ok(Math.hypot(nextAnchor[0] - anchor[0], nextAnchor[1] - anchor[1]) <= 2);
+  assert.ok(elementBounds(resized).right - elementBounds(resized).left > 60);
+
+  const turnedCenter = elementWorldPoint(turned, elementLocalPoint(turned, [130, 115]));
+  const centered = resizeTextCentered(turned, "se", elementWorldPoint(turned, [220, 160]));
+  const nextCenter = elementWorldPoint(centered, [
+    (elementBounds(centered).left + elementBounds(centered).right) / 2,
+    (elementBounds(centered).top + elementBounds(centered).bottom) / 2,
+  ]);
+  assert.ok(Math.hypot(nextCenter[0] - turnedCenter[0], nextCenter[1] - turnedCenter[1]) <= 2);
+  assert.equal(centered.scale, 3);
 });

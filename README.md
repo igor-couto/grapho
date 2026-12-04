@@ -121,8 +121,12 @@ Enable **Draw** under **Extensions**, then choose **Drawing** in **New Document*
 Use a mouse, pen, or finger to sketch, add shapes, connect them with arrows,
 or write text. Select an object to move or resize it; the small circle above a
 selected shape, image, pencil stroke, or text turns it around its centre, and
-holding Shift while turning snaps to 15-degree steps. Use the eraser to remove
-objects.
+holding Shift while turning snaps to 15-degree steps. A text label resizes from
+any corner by scaling its font, and holding Alt while dragging a corner scales
+it around its centre. Use the eraser to remove objects.
+Select one or more objects and press `Ctrl+C`, `Ctrl+X`, or `Ctrl+V` to copy,
+cut, or paste them; a paste keeps every object's style and can go to another
+drawing.
 Paste an image, drag an image file onto the canvas, or use **Add image** to
 embed a picture at its original dimensions and quality. The saved drawing,
 including its embedded images, must fit within 24 MiB.

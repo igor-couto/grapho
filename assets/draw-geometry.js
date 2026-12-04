@@ -2,6 +2,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 export const DRAWING_COORDINATE_LIMIT = 65535;
 const SQUARE_VIEW = { left: 0, top: 0, right: 1000, bottom: 1000 };
 const TEXT_SIZES = { s: 24, m: 32, l: 44, xl: 60 };
+const TEXT_SCALE_MIN = 0.25;
+const TEXT_SCALE_MAX = 16;
 const TEXT_FAMILIES = {
   normal: 'Inter, "Segoe UI", system-ui, sans-serif',
   hand_drawn: 'Kalam, "Segoe Print", cursive',
@@ -261,8 +263,22 @@ function renderShape(type, box, width, height, style = {}) {
   return svg("path", { d: polygonOutline(vertices, radius, roughness) });
 }
 
-export function drawingTextLayout({ text, style }) {
-  const fontSize = TEXT_SIZES[style?.font_size ?? "s"];
+// A label is sized by its font preset times an optional scale, so dragging a
+// corner grows every line together instead of stretching the text out of shape.
+function textScaleValue(scale) {
+  return Number.isFinite(scale) && scale > 0 ? clamp(scale, TEXT_SCALE_MIN, TEXT_SCALE_MAX) : 1;
+}
+
+function withTextScale(element, scale) {
+  const next = { ...element };
+  const rounded = Math.round(clamp(scale, TEXT_SCALE_MIN, TEXT_SCALE_MAX) * 1000) / 1000;
+  if (rounded === 1) delete next.scale;
+  else next.scale = rounded;
+  return next;
+}
+
+export function drawingTextLayout({ text, style, scale }) {
+  const fontSize = TEXT_SIZES[style?.font_size ?? "s"] * textScaleValue(scale);
   const fontFamily = TEXT_FAMILIES[style?.font_family ?? "normal"];
   const lineHeight = fontSize * 1.25;
   const align = style?.text_align ?? "left";
@@ -577,7 +593,6 @@ export function moveElement(element, dx, dy, view = SQUARE_VIEW) {
 }
 
 export function selectionHandles(element) {
-  if (element.type === "text") return [];
   if (element.type === "line" || element.type === "arrow") {
     return [
       { name: "start", point: element.start },
@@ -594,6 +609,46 @@ export function selectionHandles(element) {
   return ["nw", "ne", "se", "sw"].map((name, i) => ({ name, point: points[i] }));
 }
 
+// Dragging a label's corner scales its font preset: the measured box follows
+// the text, so both axes keep the label's proportions. The corner opposite the
+// drag stays put, unless the drag scales around the label's own centre.
+function resizeTextAt(element, handle, target, centered = false) {
+  const box = elementBounds(element);
+  const center = centerOf(box);
+  const west = handle.endsWith("w"), north = handle.startsWith("n");
+  let factor;
+  if (centered) {
+    const [cornerX, cornerY] = cornerFor(handle, box);
+    const spanX = cornerX - center[0], spanY = cornerY - center[1];
+    factor = (spanX * (target[0] - center[0]) + spanY * (target[1] - center[1]))
+      / (spanX * spanX + spanY * spanY);
+  } else {
+    const fixedX = west ? box.right : box.left;
+    const fixedY = north ? box.bottom : box.top;
+    const spanX = (west ? box.left : box.right) - fixedX;
+    const spanY = (north ? box.top : box.bottom) - fixedY;
+    factor = (spanX * (target[0] - fixedX) + spanY * (target[1] - fixedY))
+      / (spanX * spanX + spanY * spanY);
+  }
+  if (!Number.isFinite(factor)) return element;
+  const next = withTextScale(element, textScaleValue(element.scale) * factor);
+  const scaled = elementBounds(next);
+  const width = scaled.right - scaled.left, height = scaled.bottom - scaled.top;
+  const left = centered ? center[0] - width / 2 : west ? box.right - width : box.left;
+  const top = centered ? center[1] - height / 2 : north ? box.bottom - height : box.top;
+  const limit = DRAWING_COORDINATE_LIMIT;
+  return {
+    ...next,
+    at: [clamp(Math.round(left), -limit, limit), clamp(Math.round(top), -limit, limit)],
+  };
+}
+
+// Alt-dragging scales text around its own centre. The rotation centre is that
+// same point, so the caller can hand over a world point for turned labels.
+export function resizeTextCentered(element, handle, point) {
+  return resizeTextAt(element, handle, elementLocalPoint(element, point), true);
+}
+
 export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
   const target = [
     clamp(Math.round(x), view.left, view.right),
@@ -605,6 +660,7 @@ export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
     vertices[Number(handle.slice(7))] = target;
     return { ...element, vertices };
   }
+  if (element.type === "text") return resizeTextAt(element, handle, target);
   const box = elementBounds(element);
   const west = handle.endsWith("w"), north = handle.startsWith("n");
   const fixedX = west ? box.right : box.left, fixedY = north ? box.bottom : box.top;

@@ -293,8 +293,10 @@ dots. Version 12 stores optional background and pattern colors. Each omitted
 color uses the current theme. Version 13 adds image corners, opacity, links,
 and crop insets in source pixels. Cropping clips the embedded image without
 rewriting its bitmap. Version 14 adds an optional rotation angle for text,
-shapes, pencil strokes, and images. The drawing page requests
-`?scene=true&version=14` and fits the saved scene on opening. Middle-button
+shapes, pencil strokes, and images. Version 15 adds an optional text scale that
+multiplies the font preset; it is bounded to 0.25 through 16 and omitted at one.
+The drawing page requests
+`?scene=true&version=15` and fits the saved scene on opening. Middle-button
 dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client
@@ -306,14 +308,29 @@ and save. `assets/draw-geometry.js` renders and hit-tests the shapes.
 the same history as drawing gestures, and layer order follows the scene array.
 `assets/draw-tools.js` previews pointer gestures and commits each finished
 edit once. Unfinished click-to-draw lines stay in the preview until the user
-finishes or closes the path. `assets/draw.js` owns history and serialized autosave.
+finishes or closes the path. Writing a label is one pass: clicking the canvas
+background finishes it and returns the canvas to Select, so the writer does not
+have to press V afterwards. `assets/draw.js` owns history and serialized autosave.
 Selecting one text, shape, pencil stroke, or image paints a small rotation
 handle above its frame; dragging it turns the element around its bounds centre,
 Shift snaps to 15-degree steps, and resizing a turned element keeps the opposite
-corner fixed on the page. The angle is radians stored beside the unchanged
+corner fixed on the page. A selected text label also paints four corner resize
+handles: dragging one scales the label's font preset and keeps the opposite
+corner fixed, and holding Alt scales it around the label's centre instead. The
+angle is radians stored beside the unchanged
 coordinates, so rendering, picking, and marquee selection rotate the pointer's
 frame instead of rewriting the shape. Arrows and lines keep their endpoint
 handles and do not rotate.
+Ctrl+C, Ctrl+X, and Ctrl+V copy, cut, and paste every object type, not only
+images. `assets/draw-clipboard.js` carries the selection as JSON under a private
+clipboard type: copy leaves the ids out, and paste rebuilds the elements with
+fresh ones, inserts the whole batch as one undo step, and selects the copies. A
+paste that is already on screen lands beside its source; one from another
+drawing is centred in the view. The reader checks that JSON against the same
+rules as `src/store/drawing.rs`, because another page can write any clipboard
+type: a field or element the store would reject is dropped before it can make
+the drawing unsavable. Copy also writes the labels as plain text and a single
+picture as an embedded `<img>`, so a copy still works outside Draw.
 
 The home page shows documents as rows or as grid cards. A grid card leads with a
 miniature of the document's beginning. The miniature is not an image and is not

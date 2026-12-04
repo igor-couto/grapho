@@ -22,10 +22,13 @@ const BACKGROUND_VERSION: u32 = 11;
 const BACKGROUND_COLOR_VERSION: u32 = 12;
 const IMAGE_OPTIONS_VERSION: u32 = 13;
 const ROTATION_VERSION: u32 = 14;
-const SCENE_VERSION: u32 = ROTATION_VERSION;
+const TEXT_SCALE_VERSION: u32 = 15;
+const SCENE_VERSION: u32 = TEXT_SCALE_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
+const TEXT_SCALE_MIN: f64 = 0.25;
+const TEXT_SCALE_MAX: f64 = 16.0;
 
 type Point = [i32; 2];
 type PencilStrokes = Vec<Vec<Point>>;
@@ -156,6 +159,8 @@ enum DrawingElement {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<TextStyle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle: Option<f64>,
     },
@@ -347,6 +352,16 @@ fn is_valid_angle(angle: Option<f64>, version: u32) -> bool {
     })
 }
 
+/// A text label's font preset is multiplied by its scale, so the rectangle the
+/// editor draws around it grows with the text. The editor omits a scale of one.
+fn is_valid_text_scale(scale: Option<f64>, version: u32) -> bool {
+    scale.is_none_or(|scale| {
+        version >= TEXT_SCALE_VERSION
+            && scale.is_finite()
+            && (TEXT_SCALE_MIN..=TEXT_SCALE_MAX).contains(&scale)
+    })
+}
+
 /// Arrows and lines stay defined by their endpoints; among the endpoint
 /// shapes only the closed ones rotate.
 fn is_rotating_shape(element: &DrawingElement) -> bool {
@@ -480,6 +495,7 @@ impl DrawingScene {
                     at,
                     text,
                     style,
+                    scale,
                     angle,
                 } => (
                     id,
@@ -487,6 +503,7 @@ impl DrawingScene {
                         && on_canvas(*at)
                         && !text.is_empty()
                         && is_valid_angle(*angle, version)
+                        && is_valid_text_scale(*scale, version)
                         && style.as_ref().is_none_or(|style| {
                             version >= TEXT_STYLE_VERSION
                                 && style.stroke.as_deref().is_none_or(is_hex_color)
