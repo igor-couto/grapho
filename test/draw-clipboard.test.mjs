@@ -25,6 +25,10 @@ const ELEMENTS = [
     },
   },
   {
+    id: "bent-arrow-id", type: "arrow", start: [5, 6], end: [205, 6], bend: [105, -20],
+    style: { route: "curved", stroke: "#299456", end_head: "triangle" },
+  },
+  {
     id: "line-id", type: "line", start: [1, 2], end: [30, 40], vertices: [[10, 20], [20, 30]],
     closed: true, style: { fill: "#9ccba9", edges: "rounded" },
   },
@@ -133,6 +137,27 @@ test("only a line can carry intermediate points or close its path", () => {
   assert.deepEqual(decodeOne({
     type: "rectangle", start: [0, 0], end: [10, 10], vertices: [], closed: false,
   }), { type: "rectangle", start: [0, 0], end: [10, 10] });
+});
+
+test("only a line or an arrow can curve through a bend", () => {
+  assert.deepEqual(decodeOne({
+    type: "line", start: [0, 0], end: [100, 0], bend: [50, -20],
+  }), { type: "line", start: [0, 0], end: [100, 0], bend: [50, -20] });
+  assert.deepEqual(decodeOne({
+    type: "arrow", start: [0, 0], end: [100, 0], bend: [50, 30], style: { route: "curved" },
+  }), { type: "arrow", start: [0, 0], end: [100, 0], bend: [50, 30], style: { route: "curved" } });
+  // The store rejects the same combinations: a bend is not a shape property, it
+  // never combines with intermediate points or a closed path, and an elbow
+  // arrow's right angles are not a curve.
+  assert.equal(decodeOne({ type: "rectangle", start: [0, 0], end: [10, 10], bend: [5, 5] }), null);
+  assert.equal(decodeOne({ type: "line", start: [0, 0], end: [10, 10], bend: [5, 5], vertices: [[1, 1]] }), null);
+  assert.equal(decodeOne({
+    type: "line", start: [0, 0], end: [10, 10], bend: [5, 5], vertices: [[1, 1]], closed: true,
+  }), null);
+  assert.equal(decodeOne({ type: "arrow", start: [0, 0], end: [10, 10], bend: [5, 5], style: { route: "elbow" } }), null);
+  for (const bend of [[1], [0, 0, 0], [0.5, 0], ["1", 2], null, 7]) {
+    assert.equal(decodeOne({ type: "line", start: [0, 0], end: [10, 10], bend }), null, JSON.stringify(bend));
+  }
 });
 
 test("a label keeps its writing, its background, its scale, and a style every reader understands", () => {

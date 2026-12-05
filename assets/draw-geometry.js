@@ -106,6 +106,21 @@ function arrowhead(kind, [x, y], [tipX, tipY], size) {
   return points;
 }
 
+// A bend is a point the shaft passes through at its middle. The quadratic
+// control point behind it is derived so the curve reaches the bend at t = 0.5,
+// which lets one drag set the whole curvature instead of just a handle offset.
+function bendControl({ start, end, bend }) {
+  return [
+    2 * bend[0] - (start[0] + end[0]) / 2,
+    2 * bend[1] - (start[1] + end[1]) / 2,
+  ];
+}
+
+function curvePathData({ start, end, bend }) {
+  const [controlX, controlY] = bendControl({ start, end, bend });
+  return `M${start[0]} ${start[1]}Q${controlX} ${controlY} ${end[0]} ${end[1]}`;
+}
+
 function sampleSegment(start, end, roughness, control) {
   if (!roughness && !control) return [start, end];
   const [x, y] = start;
@@ -128,14 +143,16 @@ function sampleSegment(start, end, roughness, control) {
   });
 }
 
-function arrowPaths({ start, end, style = {} }) {
+function arrowPaths({ start, end, bend, style = {} }) {
   const { route, roughness = 0, start_head: startHead = "none", end_head: endHead = "arrow" } = style;
   const dx = end[0] - start[0], dy = end[1] - start[1];
   const length = Math.hypot(dx, dy);
   if (!length) return [[start, end]];
   const midX = (start[0] + end[0]) / 2, midY = (start[1] + end[1]) / 2;
   let shaft;
-  if (route === "elbow" && dx && dy) {
+  if (bend) {
+    shaft = sampleSegment(start, end, roughness, bendControl({ start, end, bend }));
+  } else if (route === "elbow" && dx && dy) {
     const corners = Math.abs(dx) >= Math.abs(dy)
       ? [[midX, start[1]], [midX, end[1]]]
       : [[start[0], midY], [end[0], midY]];
@@ -143,13 +160,13 @@ function arrowPaths({ start, end, style = {} }) {
     shaft = sampleSegment(start, first, roughness)
       .concat(sampleSegment(first, second, roughness).slice(1), sampleSegment(second, end, roughness).slice(1));
   } else if (route === "curved") {
-    const bend = Math.min(0.36, 160 / length);
-    const control = [midX - dy * bend, midY + dx * bend];
+    const bulge = Math.min(0.36, 160 / length);
+    const control = [midX - dy * bulge, midY + dx * bulge];
     // Bend inward when the default direction would cross the scene origin.
     if (start.every(coordinate => coordinate >= 0) && end.every(coordinate => coordinate >= 0)
         && control.some(coordinate => coordinate < 0)) {
-      control[0] = midX + dy * bend;
-      control[1] = midY - dx * bend;
+      control[0] = midX + dy * bulge;
+      control[1] = midY - dx * bulge;
     }
     shaft = sampleSegment(start, end, roughness, control);
   } else {
@@ -184,6 +201,11 @@ function lineVertices({ start, end, vertices = [] }) {
 
 function lineOutline(element) {
   const { closed, style = {} } = element;
+  // A line with a bend is one smooth curve; intermediate vertices only come
+  // from click-to-draw lines, so the two never combine.
+  if (element.bend && !element.vertices?.length) {
+    return sampleSegment(element.start, element.end, style.roughness ?? 0, bendControl(element));
+  }
   const points = lineVertices(element).filter(([x, y], i, vertices) =>
     i === 0 || x !== vertices[i - 1][0] || y !== vertices[i - 1][1]);
   const first = points[0];
@@ -416,8 +438,14 @@ export function renderElement(element, unitsPerPixel = 1) {
       node = renderImage(element, box, width, height);
     } else if (type === "arrow") {
       const [shaft, ...heads] = arrowPaths(element);
+      // A precise bent shaft is a true quadratic, not its sampled polyline, so
+      // the curve stays smooth at any zoom. Sloppy strokes keep their samples.
+      const smooth = element.bend && !(element.style?.roughness ?? 0);
       node = svg("g", {});
-      node.append(svg("path", { d: pathData(shaft), "vector-effect": "non-scaling-stroke" }));
+      node.append(svg("path", {
+        d: smooth ? curvePathData(element) : pathData(shaft),
+        "vector-effect": "non-scaling-stroke",
+      }));
       if (heads.length) {
         node.append(svg("path", {
           d: heads.map(pathData).join(""),
@@ -426,8 +454,9 @@ export function renderElement(element, unitsPerPixel = 1) {
         }));
       }
     } else if (type === "line") {
+      const smooth = element.bend && !element.closed && !(element.style?.roughness ?? 0);
       node = svg("path", {
-        d: pathData(lineOutline(element)) + (element.closed ? "Z" : ""),
+        d: (smooth ? curvePathData(element) : pathData(lineOutline(element))) + (element.closed ? "Z" : ""),
         "fill-rule": "evenodd",
         "stroke-linecap": element.style?.edges === "rounded" ? "round" : "butt",
         "stroke-linejoin": element.style?.edges === "rounded" ? "round" : "miter",
@@ -469,6 +498,41 @@ export function elementBounds(element) {
   if (element.type === "arrow") return boundsOf(arrowPaths(element).flat());
   if (element.type === "line") return boundsOf(lineVertices(element).concat(lineOutline(element)));
   return boundsOf([element.start, element.end]);
+}
+
+function pointAtFraction(points, fraction) {
+  const lengths = [];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const length = Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    lengths.push(length);
+    total += length;
+  }
+  if (!total) return null;
+  let remaining = total * fraction;
+  for (let i = 0; i < lengths.length; i++) {
+    if (remaining <= lengths[i] || i === lengths.length - 1) {
+      const ratio = lengths[i] ? Math.min(1, remaining / lengths[i]) : 0;
+      return [
+        points[i][0] + (points[i + 1][0] - points[i][0]) * ratio,
+        points[i][1] + (points[i + 1][1] - points[i][1]) * ratio,
+      ];
+    }
+    remaining -= lengths[i];
+  }
+  return null;
+}
+
+// The handle that bends a straight arrow or line into a curve. It sits halfway
+// along the painted shaft, so a curved route's handle is on its own arc rather
+// than on the straight chord. An element that already has points of its own
+// (a bend or click-to-draw vertices) offers those points instead, and an elbow
+// route is made of fixed right angles that a bend cannot describe.
+export function elementMidpoint(element) {
+  if (element.type !== "line" && element.type !== "arrow") return null;
+  if (element.bend || element.vertices?.length) return null;
+  if (element.type === "arrow" && element.style?.route === "elbow") return null;
+  return pointAtFraction(element.type === "arrow" ? arrowPaths(element)[0] : lineOutline(element), 0.5);
 }
 
 function clamp(value, lower, upper) {
@@ -584,10 +648,19 @@ export function hitTest(element, point, tolerance = 6) {
 function transformPoints(element, transform) {
   if (element.type === "pencil") return { ...element, points: element.points.map(transform) };
   if (element.type === "text") return { ...element, at: transform(element.at) };
-  if (element.vertices) {
-    return { ...element, start: transform(element.start), end: transform(element.end), vertices: element.vertices.map(transform) };
-  }
-  return { ...element, start: transform(element.start), end: transform(element.end) };
+  const next = { ...element, start: transform(element.start), end: transform(element.end) };
+  if (element.vertices) next.vertices = element.vertices.map(transform);
+  if (element.bend) next.bend = transform(element.bend);
+  return next;
+}
+
+// A dragged midpoint turns the shaft into a curve through that point. A bent
+// arrow is a curved arrow, so its stored route follows the bend and the style
+// panel can straighten it again.
+function withBend(element, point) {
+  const next = { ...element, bend: point };
+  if (element.type === "arrow") next.style = { ...(element.style ?? {}), route: "curved" };
+  return next;
 }
 
 export function moveElement(element, dx, dy, view = SQUARE_VIEW) {
@@ -601,11 +674,19 @@ export function moveElement(element, dx, dy, view = SQUARE_VIEW) {
 
 export function selectionHandles(element) {
   if (element.type === "line" || element.type === "arrow") {
-    return [
-      { name: "start", point: element.start },
-      ...(element.vertices ?? []).map((point, index) => ({ name: `vertex-${index}`, point })),
-      { name: "end", point: element.end },
-    ];
+    const handles = [{ name: "start", point: element.start }];
+    (element.vertices ?? []).forEach((point, index) => handles.push({ name: `vertex-${index}`, point }));
+    if (element.bend) handles.push({ name: "bend", point: element.bend });
+    handles.push({ name: "end", point: element.end });
+    // A linear element with more than one segment also carries the frame's
+    // corners, which scale the whole path around the opposite corner.
+    if (handles.length > 2) {
+      const box = elementBounds(element);
+      ["nw", "ne", "se", "sw"].forEach((name, index) => handles.push({ name, point: corners(box)[index] }));
+    }
+    const midpoint = elementMidpoint(element);
+    if (midpoint) handles.push({ name: "midpoint", point: midpoint });
+    return handles;
   }
   const box = elementBounds(element);
   const points = corners(box);
@@ -662,6 +743,7 @@ export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
     clamp(Math.round(y), view.top, view.bottom),
   ];
   if (handle === "start" || handle === "end") return { ...element, [handle]: target };
+  if (handle === "bend" || handle === "midpoint") return withBend(element, target);
   if (handle.startsWith("vertex-")) {
     const vertices = element.vertices.slice();
     vertices[Number(handle.slice(7))] = target;

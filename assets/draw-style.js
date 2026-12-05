@@ -148,9 +148,15 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
       updatePreview();
     } else {
       const ids = new Set(selected.map(item => item.id));
+      // A hand-bent arrow always stores the curved route. Choosing any arrow
+      // type is the way back to a generated shape, so it drops the bend even
+      // when the stored route already matches.
+      const route = key === "route";
       commit(getElements().map(item => {
-        if (!ids.has(item.id) || (item.style?.[key] ?? defaults[key]) === value) return item;
+        if (!ids.has(item.id)) return item;
+        if ((item.style?.[key] ?? defaults[key]) === value && !(route && item.bend)) return item;
         const changed = { ...item };
+        if (route) delete changed.bend;
         const style = withValue(item.style, key, value);
         if (style) changed.style = style;
         else delete changed.style;

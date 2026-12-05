@@ -296,8 +296,10 @@ rewriting its bitmap. Version 14 adds an optional rotation angle for text,
 shapes, pencil strokes, and images. Version 15 adds an optional text scale that
 multiplies the font preset; it is bounded to 0.25 through 16 and omitted at one.
 Version 16 adds an optional background color for text labels, painted behind the
-label's writing. The drawing page requests
-`?scene=true&version=16` and fits the saved scene on opening. Middle-button
+label's writing. Version 17 adds an optional bend point for arrows and lines: a
+shaft that curves through that middle point, stored beside its endpoints. The
+drawing page requests
+`?scene=true&version=17` and fits the saved scene on opening. Middle-button
 dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client
@@ -309,9 +311,11 @@ and save. `assets/draw-geometry.js` renders and hit-tests the shapes.
 the same history as drawing gestures, and layer order follows the scene array.
 `assets/draw-tools.js` previews pointer gestures and commits each finished
 edit once. Unfinished click-to-draw lines stay in the preview until the user
-finishes or closes the path. Writing a label is one pass: clicking the canvas
-background finishes it and returns the canvas to Select, so the writer does not
-have to press V afterwards. `assets/draw.js` owns history and serialized autosave.
+finishes or closes the path. Every tool hands the canvas back to Select when
+its gesture finishes: a finished shape, eraser sweep, or label does, and so
+does a finished line, so the writer does not have to press V after each use.
+The pencil is the exception: it stays active after a stroke so the next one
+needs no P. `assets/draw.js` owns history and serialized autosave.
 Selecting one text, shape, pencil stroke, or image paints a small rotation
 handle above its frame; dragging it turns the element around its bounds centre,
 Shift snaps to 15-degree steps, and resizing a turned element keeps the opposite
@@ -320,8 +324,14 @@ handles: dragging one scales the label's font preset and keeps the opposite
 corner fixed, and holding Alt scales it around the label's centre instead. The
 angle is radians stored beside the unchanged
 coordinates, so rendering, picking, and marquee selection rotate the pointer's
-frame instead of rewriting the shape. Arrows and lines keep their endpoint
-handles and do not rotate.
+frame instead of rewriting the shape. Arrows and lines do not rotate. A selected
+arrow or line is edited through its points, not through a rectangle frame: a
+two-point shaft paints round endpoint handles and a small middle dot, and
+dragging the dot bends it into a curve through that point. A bend or a
+click-to-draw vertex gives it more than one segment, and the frame returns with
+corner handles that scale the whole path, beside a round handle at every point.
+Dragging an endpoint moves only that end. A bent arrow stores the curved route,
+and choosing an arrow type in the style panel drops the hand-set bend.
 Ctrl+C, Ctrl+X, and Ctrl+V copy, cut, and paste every object type, not only
 images. `assets/draw-clipboard.js` carries the selection as JSON under a private
 clipboard type: copy leaves the ids out, and paste rebuilds the elements with

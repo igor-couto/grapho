@@ -120,6 +120,11 @@ function readVertices(value) {
   return vertices.every(Boolean) ? vertices : INVALID;
 }
 
+function readBend(value) {
+  if (value === undefined) return undefined;
+  return readPoint(value) ?? INVALID;
+}
+
 function readPressures(value, pointCount) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || (value.length && value.length !== pointCount)) return INVALID;
@@ -212,12 +217,20 @@ function readEndpoints(raw) {
   const style = readStyle(raw.style, type);
   const closed = readClosed(raw.closed);
   const vertices = readVertices(raw.vertices);
+  const bend = readBend(raw.bend);
   const angle = readAngle(raw.angle);
-  if (style === INVALID || closed === INVALID || vertices === INVALID || angle === INVALID) {
+  if (style === INVALID || closed === INVALID || vertices === INVALID || bend === INVALID || angle === INVALID) {
     return null;
+  }
+  if (bend !== undefined) {
+    // Only a line or an arrow can curve through a bend, it never combines with
+    // intermediate points, and an elbow arrow's right angles cannot bend.
+    if (SHAPE_TYPES.has(type) || vertices?.length || closed === true) return null;
+    if (type === "arrow" && style?.route === "elbow") return null;
   }
   const element = { type, start, end };
   if (style !== undefined) element.style = style;
+  if (bend !== undefined) element.bend = bend;
   if (type === "line") {
     // Only a line can carry intermediate points, and only a line with some can
     // be closed; the store checks the same pair.

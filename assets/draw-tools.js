@@ -172,6 +172,13 @@ export function createDrawingTools({
     const single = elements.length === 1 ? elements[0] : null;
     const scale = unitsPerPixel();
     const box = single ? elementBounds(single) : unionBounds(elements);
+    // A two-point line or arrow is edited through its own handles rather than
+    // through a rectangle frame: the writer grabs either end or the middle.
+    // A bend or a click-to-draw vertex gives it more than one segment, and the
+    // frame comes back with the corner handles, the way Excalidraw switches.
+    const linear = single !== null && (single.type === "line" || single.type === "arrow");
+    const pointCount = linear ? 2 + (single.vertices?.length ?? 0) + (single.bend ? 1 : 0) : 0;
+    const showFrame = !linear || pointCount > 2;
     // A single element's frame follows its own rotation; a multiple selection
     // keeps an upright frame around the union of the rotated shapes.
     const frame = document.createElementNS(canvas.namespaceURI, "g");
@@ -181,8 +188,14 @@ export function createDrawingTools({
       const [centerX, centerY] = elementCenter(single);
       frame.setAttribute("transform", `rotate(${angle * 180 / Math.PI} ${centerX} ${centerY})`);
     }
-    overlayRect("drawing-selection-box", box.left, box.top, box.right - box.left, box.bottom - box.top, frame);
+    if (showFrame) {
+      overlayRect("drawing-selection-box", box.left, box.top, box.right - box.left, box.bottom - box.top, frame);
+    }
     if (!single) return;
+    if (linear) {
+      paintLinearHandles(selectionHandles(single), scale, frame);
+      return;
+    }
     const size = 8 * scale;
     for (const { name, point: [x, y] } of selectionHandles(single)) {
       const handle = overlayRect("drawing-resize-handle", x - size / 2, y - size / 2, size, size, frame);
@@ -193,6 +206,27 @@ export function createDrawingTools({
       overlayShape("circle", "drawing-rotation-handle", {
         cx: x, cy: y, r: ROTATION_HANDLE_RADIUS * scale,
       }, frame);
+    }
+  }
+
+  // Endpoints and intermediate points are round grabs. The midpoint is the
+  // small dot that bends a straight shaft into a curve; it is the only handle
+  // on a two-point line or arrow, besides the two ends. Frame corners stay
+  // square so they read as "resize the whole path" rather than "move a point".
+  function paintLinearHandles(handles, scale, frame) {
+    const isCorner = name => ["nw", "ne", "se", "sw"].includes(name);
+    const size = 8 * scale;
+    for (const { name, point: [x, y] } of handles) {
+      if (!isCorner(name)) continue;
+      const handle = overlayRect("drawing-resize-handle", x - size / 2, y - size / 2, size, size, frame);
+      handle.dataset.handle = name;
+    }
+    for (const { name, point: [x, y] } of handles) {
+      if (isCorner(name)) continue;
+      const handle = name === "midpoint"
+        ? overlayShape("circle", "drawing-midpoint-handle", { cx: x, cy: y, r: 2.5 * scale }, frame)
+        : overlayShape("circle", "drawing-point-handle", { cx: x, cy: y, r: 4.5 * scale }, frame);
+      handle.dataset.handle = name;
     }
   }
 
@@ -390,6 +424,7 @@ export function createDrawingTools({
     paintSelection();
     onContextChange();
     onDraftChange();
+    returnToSelect();
     return true;
   }
 
@@ -438,6 +473,14 @@ export function createDrawingTools({
     if (pendingLine) paintLinePreview();
     else paintSelection();
     onToolChange(next);
+  }
+
+  // A finished drawing gesture hands the canvas back to Select, so the writer
+  // does not have to press V between shapes, sweeps, or labels. A click-to-draw
+  // line is not finished until its path is closed or ended, and the pencil
+  // stays armed for the next stroke.
+  function returnToSelect() {
+    if (tool !== "select") setTool("select");
   }
 
   function clearSelection() {
@@ -644,9 +687,8 @@ export function createDrawingTools({
       beginPan(event);
       return;
     }
-    // Remember the label being written before the press commits it. A press on
-    // the background then ends the text pass and hands the canvas to Select.
-    const editingId = editing?.id;
+    // A left press finishes the label being written; finishing hands the canvas
+    // to Select, so this press then behaves like an ordinary Select click.
     finishText();
     // Leave the active input so the drawing's shortcuts receive the next key.
     document.activeElement?.blur();
@@ -657,18 +699,8 @@ export function createDrawingTools({
     let action;
     if (tool === "text") {
       const target = pick(point, 3 * unitsPerPixel);
-      if (target?.type === "text" && target.id !== editingId) {
-        beginText(point, target);
-        return;
-      }
-      if (editingId === undefined) {
-        beginText(point, null);
-        return;
-      }
-      // Clicking the background after writing finishes the label and returns to
-      // Select, so the writer does not have to press V afterwards. This press
-      // then behaves like an ordinary Select click on the background.
-      setTool("select");
+      beginText(point, target?.type === "text" ? target : null);
+      return;
     }
     if (pendingLine) {
       action = { kind: "line-point" };
@@ -768,13 +800,21 @@ export function createDrawingTools({
       // Alt drags a label around its centre instead of its opposite corner.
       const centered = original.type === "text" && event.altKey;
       const rotated = elementAngle(original) !== 0;
-      const nextPoint = rotated ? point : [
-        clamp(handle.point[0] + dx, view.left, view.right),
-        clamp(handle.point[1] + dy, view.top, view.bottom),
-      ];
+      // The midpoint follows the pointer itself so the new curve passes through
+      // the spot the writer dragged to; the other handles keep their grab
+      // offset so the shape never jumps under the press.
+      const bending = handle.name === "midpoint";
+      const nextPoint = rotated ? point
+        : bending ? [clamp(point[0], view.left, view.right), clamp(point[1], view.top, view.bottom)]
+          : [
+            clamp(handle.point[0] + dx, view.left, view.right),
+            clamp(handle.point[1] + dy, view.top, view.bottom),
+          ];
       const unchanged = centered || rotated
         ? samePoint(point, elementWorldPoint(original, handle.point))
-        : samePoint(nextPoint, handle.point);
+        : bending
+          ? Math.hypot(point[0] - handle.point[0], point[1] - handle.point[1]) <= 2 * unitsPerPixel()
+          : samePoint(nextPoint, handle.point);
       gesture.preview = unchanged ? original
         : centered ? resizeTextCentered(original, handle.name, point)
         : rotated ? resizeRotatedElement(original, handle.name, nextPoint, SCENE_BOUNDS)
@@ -842,6 +882,8 @@ export function createDrawingTools({
     } else {
       paintSelection();
     }
+    // The pencil keeps drawing stroke after stroke; every other tool is done.
+    if (!pendingLine && tool !== "pencil") returnToSelect();
   });
 
   canvas.addEventListener("pointercancel", event => {

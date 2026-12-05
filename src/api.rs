@@ -3713,6 +3713,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawing_line_bend_requires_version_17_and_round_trips_the_curve() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let id = Uuid::new_v4();
+        let path = format!("/api/documents/{id}/drawing");
+        let previous = format!("{path}?scene=true&version=16");
+        let current = format!("{path}?scene=true&version=17");
+        let scene = json!({
+            "title": "Curved shapes", "version": 16,
+            "elements": [
+                { "id": Uuid::new_v4(), "type": "arrow", "start": [40, 40], "end": [240, 40] }
+            ]
+        });
+        assert_eq!(
+            request(put_json(&format!("{path}?draft=true"), scene.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let mut upgraded = scene.clone();
+        upgraded["version"] = json!(17);
+        // Until a shaft has a bend, a version 16 client can still read it.
+        assert_eq!(json_body(request(get(&current)).await).await, upgraded);
+        assert_eq!(json_body(request(get(&previous)).await).await, scene);
+
+        let mut bent = upgraded.clone();
+        bent["elements"] = json!([
+            {
+                "id": Uuid::new_v4(), "type": "arrow", "start": [40, 40], "end": [240, 40],
+                "bend": [140, 10], "style": { "route": "curved" }
+            },
+            {
+                "id": Uuid::new_v4(), "type": "line", "start": [40, 340], "end": [240, 340],
+                "bend": [140, 300]
+            }
+        ]);
+        assert_eq!(
+            request(put_json(&path, bent.clone())).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(json_body(request(get(&current)).await).await, bent);
+
+        // A bend is not a shape property, it never combines with intermediate
+        // points, and an elbow arrow's right angles are not a curve.
+        let mut shaped = bent.clone();
+        shaped["elements"][0]["type"] = json!("rectangle");
+        shaped["elements"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("style");
+        assert_eq!(
+            request(put_json(&path, shaped)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut vertexed = bent.clone();
+        vertexed["elements"][1]["vertices"] = json!([[140, 320]]);
+        assert_eq!(
+            request(put_json(&path, vertexed)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut elbow = bent.clone();
+        elbow["elements"][0]["style"] = json!({ "route": "elbow" });
+        assert_eq!(
+            request(put_json(&path, elbow)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut off_canvas = bent.clone();
+        off_canvas["elements"][0]["bend"] = json!([0, 70_000]);
+        assert_eq!(
+            request(put_json(&path, off_canvas)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // A version 16 client cannot open the curve, and its next save of the
+        // version it saw before the curve is stale.
+        assert_eq!(request(get(&previous)).await.status(), StatusCode::CONFLICT);
+        let mut older_with_bend = bent.clone();
+        older_with_bend["version"] = json!(16);
+        assert_eq!(
+            request(put_json(&path, older_with_bend)).await.status(),
+            StatusCode::CONFLICT
+        );
+        let mut stale = scene.clone();
+        stale["version"] = json!(16);
+        assert_eq!(
+            request(put_json(&path, stale)).await.status(),
+            StatusCode::CONFLICT
+        );
+
+        let reopened = Store::load(directory.clone()).await.unwrap();
+        let restored = reopened.get(id).await.unwrap();
+        let stored =
+            serde_json::to_value(restored.drawing_data(Some(17)).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["version"], json!(17));
+        assert_eq!(stored["elements"], bent["elements"]);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn private_routes_ask_for_a_password() {
         let (app, directory) = test_app(Some("a password long enough")).await;
 

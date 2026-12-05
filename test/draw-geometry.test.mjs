@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  drawingTextLayout, elementAngle, elementBounds, elementLocalPoint, elementWithAngle, elementWorldBounds, elementWorldPoint,
-  hitsSegment, hitTest, moveElement, normalizeAngle, renderElement, resizeElement, resizeRotatedElement,
-  resizeTextCentered, rotatePoint, selectionHandles, simulatedPencilPressure,
+  drawingTextLayout, elementAngle, elementBounds, elementLocalPoint, elementMidpoint, elementWithAngle,
+  elementWorldBounds, elementWorldPoint, hitsSegment, hitTest, moveElement, normalizeAngle, renderElement,
+  resizeElement, resizeRotatedElement, resizeTextCentered, rotatePoint, selectionHandles,
+  simulatedPencilPressure,
 } from "../assets/draw-geometry.js";
 
 // The geometry module measures text with a canvas, which Node does not have.
@@ -177,8 +178,62 @@ test("corner resizing preserves the opposite anchor and can cross it", () => {
 
 test("line endpoints resize independently and keep their direction after crossing", () => {
   const arrow = { type: "arrow", start: [500, 80], end: [600, 250] };
-  assert.deepEqual(selectionHandles(arrow).map(h => h.name), ["start", "end"]);
+  assert.deepEqual(selectionHandles(arrow).map(h => h.name), ["start", "end", "midpoint"]);
   assert.deepEqual(resizeElement(arrow, "end", [28.2, -20]), { ...arrow, end: [28, 0] });
+});
+
+test("a two-point line offers round ends and a midpoint, not a frame", () => {
+  const line = { type: "line", start: [100, 100], end: [300, 200] };
+  const handles = selectionHandles(line);
+  assert.deepEqual(handles.map(handle => handle.name), ["start", "end", "midpoint"]);
+  assert.deepEqual(handles.at(-1).point, [200, 150]);
+  assert.deepEqual(elementMidpoint(line), [200, 150]);
+  // An elbow is made of right angles, so it has no bend handle.
+  assert.equal(elementMidpoint({ type: "arrow", start: [0, 0], end: [100, 100], style: { route: "elbow" } }), null);
+});
+
+test("a curved route places the midpoint handle on its arc", () => {
+  const arrow = { type: "arrow", start: [400, 760], end: [900, 760], style: { route: "curved" } };
+  const [x, y] = elementMidpoint(arrow);
+  assert.ok(closeTo(x, 650) && closeTo(y, 840), `${x}, ${y}`);
+});
+
+test("dragging the midpoint bends a line through the pointer", () => {
+  const line = { type: "line", start: [100, 100], end: [300, 100] };
+  const bent = resizeElement(line, "midpoint", [200, 60]);
+  assert.deepEqual(bent.bend, [200, 60]);
+  assert.equal(line.bend, undefined);
+  assert.equal(hitTest(bent, [200, 60], 0), true);
+  assert.equal(elementBounds(bent).top, 60);
+  assert.equal(renderElement(bent).getAttribute("d"), "M100 100Q200 20 300 100");
+  // More than two points brings the frame's corner handles back, and the bend
+  // itself joins the round point handles.
+  assert.deepEqual(selectionHandles(bent).map(handle => handle.name),
+    ["start", "bend", "end", "nw", "ne", "se", "sw"]);
+  // Moving and resizing the frame carry the bend with every other point.
+  assert.deepEqual(moveElement(bent, 10, 25).bend, [210, 85]);
+  assert.deepEqual(resizeElement(bent, "bend", [240, 90]).bend, [240, 90]);
+  assert.deepEqual(elementBounds(resizeElement(bent, "se", [400, 160])),
+    { left: 100, top: 60, right: 400, bottom: 160 });
+});
+
+test("a bent arrow stores the curved route and its heads follow the curve", () => {
+  const arrow = { type: "arrow", start: [0, 100], end: [400, 100] };
+  const bent = resizeElement(arrow, "midpoint", [200, 40]);
+  assert.deepEqual(bent.bend, [200, 40]);
+  assert.deepEqual(bent.style, { route: "curved" });
+  assert.equal(hitTest(bent, [200, 40], 0), true);
+  assert.equal(hitTest(bent, [200, 100], 0), false);
+  const node = renderElement(bent);
+  assert.equal(node.tagName, "g");
+  assert.equal(node.children[0].getAttribute("d"), "M0 100Q200 -20 400 100");
+  // The arrowhead is still drawn at the end of the curve.
+  assert.ok(node.children[1].getAttribute("d").startsWith("M"));
+  // A line with vertices cannot also carry a bend.
+  const drawn = { type: "line", start: [100, 100], end: [300, 300], vertices: [[200, 100]] };
+  assert.deepEqual(selectionHandles(drawn).map(handle => handle.name),
+    ["start", "vertex-0", "end", "nw", "ne", "se", "sw"]);
+  assert.equal(elementMidpoint(drawn), null);
 });
 
 function closeTo(actual, expected, tolerance = 0.001) {

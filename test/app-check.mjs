@@ -5197,6 +5197,8 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const canvasBackground = `document.getElementById("drawingCanvas").dataset.background`;
   const selectActive = `document.getElementById("drawingCanvas").dataset.tool === "select"
     && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "select"`;
+  const pencilActive = `document.getElementById("drawingCanvas").dataset.tool === "pencil"
+    && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "pencil"`;
   const eventStart = cdp.events.length;
   function point(x, y) {
     return evaluate(cdp, `(() => {
@@ -5253,7 +5255,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=16").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=17").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
   await openBackground();
@@ -5290,6 +5292,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const original = await getScene();
   check("the pencil stroke autosaves and the draft becomes a drawing", original.elements.length === 1
     && original.elements[0].points.length >= 2 && (await evaluate(cdp, "location.href")) === drawingUrl);
+  check("a finished pencil stroke keeps the Pencil active", await evaluate(cdp, pencilActive));
   check("the right side of the desktop canvas accepts ink beyond the old square", original.elements[0].points.at(-1)[0] > 1000);
 
   await pressKey("z", "KeyZ", 90, 2);
@@ -5308,7 +5311,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 16);
+  equal("the drawing file has the current scene version", disk.version, 17);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5400,6 +5403,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchStart] });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [touchEnd] });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  check("a finished touch pencil stroke keeps the Pencil active", await evaluate(cdp, pencilActive));
   await evaluate(cdp, `document.getElementById("drawingLibraryLink").click()`);
   await waitForPage(cdp, libraryUrl, PAGE_TIMEOUT_MS);
   const phoneScene = await getScene();
@@ -5442,6 +5446,10 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   function choose(tool) {
     return evaluate(cdp, `document.querySelector('[data-draw-tool="${tool}"]').click()`);
   }
+  const selectActive = `document.getElementById("drawingCanvas").dataset.tool === "select"
+    && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "select"`;
+  const pencilActive = `document.getElementById("drawingCanvas").dataset.tool === "pencil"
+    && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "pencil"`;
   async function gesture(from, to = from, modifiers = 0) {
     const [start, end] = await evaluate(cdp, `(() => {
       const matrix = document.getElementById("drawingCanvas").getScreenCTM();
@@ -5453,6 +5461,17 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, modifiers, ...start });
     if (to !== from) await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, modifiers, ...end });
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, modifiers, ...end });
+  }
+  // The drawing's fit depends on everything already in it, so a spot free of
+  // the style panel is chosen on screen and translated back to scene units.
+  async function scenePoint(fx, fy) {
+    return evaluate(cdp, `(() => {
+      const canvas = document.getElementById("drawingCanvas");
+      const box = canvas.getBoundingClientRect();
+      const point = new DOMPoint(box.left + box.width * ${fx}, box.top + box.height * ${fy})
+        .matrixTransform(canvas.getScreenCTM().inverse());
+      return [Math.round(point.x), Math.round(point.y)];
+    })()`);
   }
   async function savedElements() {
     await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
@@ -5501,6 +5520,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       await evaluate(cdp, `if (!document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
     }
     await gesture(start, end);
+    check(`the ${type} tool returns to Select after one gesture`, await evaluate(cdp, selectActive));
   }
   const scene = await savedElements();
   for (const [type, start, end] of shapes) {
@@ -5513,6 +5533,9 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   const square = (await savedElements()).at(-1);
   check("holding Shift constrains a rectangle to a square", square?.type === "rectangle"
     && square.end[0] - square.start[0] === square.end[1] - square.start[1]);
+  await choose("rectangle");
+  await gesture([500, 820]);
+  check("releasing a shape tool without dragging also returns to Select", await evaluate(cdp, selectActive));
   await pressKey("z", "KeyZ", 90, 2);
   await pressKey("v", "KeyV", 86);
   equal("V activates Select", await evaluate(cdp, `document.querySelector('[data-draw-tool="select"]').getAttribute("aria-pressed")`), "true");
@@ -5600,6 +5623,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await pressKey("a", "KeyA", 65, 2);
   await cdp.send("Input.insertText", { text: "First line\nSecond line" });
   await pressKey("Enter", "Enter", 13, 2);
+  check("finishing a label returns the canvas to Select", await evaluate(cdp, selectActive));
   const label = (await savedElements()).find((element) => element.type === "text");
   check("the text tool saves an editable multiline label", label?.text === "First line\nSecond line" && closeTo(label.at, [720, 820]), JSON.stringify(label));
   await choose("text");
@@ -5692,6 +5716,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
 
   await choose("eraser");
   await gesture([275, 125], [710, 125]);
+  check("one eraser sweep returns to Select", await evaluate(cdp, selectActive));
   const erased = await savedElements();
   equal("one eraser sweep removes both intersected shapes",
     JSON.stringify(erased), JSON.stringify(beforeErase.filter(({ type }) => type !== "ellipse" && type !== "diamond")));
@@ -5806,6 +5831,51 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && arrow.getAttribute("stroke") === "#d94b58";
   })()`));
 
+  // An arrow is edited through its two ends and its middle, the way Excalidraw
+  // edits a line, instead of through the rectangle frame a shape uses.
+  await choose("arrow");
+  await styleButton("route", "Straight arrow");
+  const arrowStart = await scenePoint(0.36, 0.3);
+  const arrowEnd = await scenePoint(0.6, 0.44);
+  const arrowMiddle = [Math.round((arrowStart[0] + arrowEnd[0]) / 2), Math.round((arrowStart[1] + arrowEnd[1]) / 2)];
+  await gesture(arrowStart, arrowEnd);
+  await gesture(arrowMiddle);
+  check("a two-point arrow paints round ends and a midpoint instead of a frame", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection [data-handle]")].map(handle => handle.dataset.handle);
+    return !document.querySelector("#drawingSelection .drawing-selection-box")
+      && handles.join() === "start,end,midpoint"
+      && document.querySelectorAll("#drawingSelection .drawing-point-handle").length === 2
+      && document.querySelectorAll("#drawingSelection .drawing-midpoint-handle").length === 1;
+  })()`));
+  const bendHandle = await evaluate(cdp, `(() => {
+    const dot = document.querySelector('#drawingSelection [data-handle="midpoint"]');
+    return dot ? [Number(dot.getAttribute("cx")), Number(dot.getAttribute("cy"))] : null;
+  })()`);
+  const bendTarget = await scenePoint(0.48, 0.2);
+  await gesture(bendHandle.map(Math.round), bendTarget);
+  const bentArrow = (await savedElements()).find(({ bend }) => bend);
+  check("dragging the midpoint bends the arrow through the pointer", closeTo(bentArrow?.bend, bendTarget)
+    && bentArrow?.style?.route === "curved", JSON.stringify(bentArrow));
+  check("a bent arrow paints its frame corners and a round handle at every point", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection [data-handle]")].map(handle => handle.dataset.handle);
+    return Boolean(document.querySelector("#drawingSelection .drawing-selection-box"))
+      && handles.join() === "nw,ne,se,sw,start,bend,end"
+      && document.querySelectorAll("#drawingSelection .drawing-point-handle").length === 3;
+  })()`));
+  const reshapeTarget = await scenePoint(0.52, 0.26);
+  await gesture(bendTarget, reshapeTarget);
+  const reshapedArrow = (await savedElements()).find(({ id }) => id === bentArrow?.id);
+  check("dragging the bend point reshapes a bent arrow", closeTo(reshapedArrow?.bend, reshapeTarget),
+    JSON.stringify(reshapedArrow));
+  await styleButton("route", "Curved arrow");
+  const automaticArrow = (await savedElements()).find(({ id }) => id === bentArrow?.id);
+  check("picking an arrow type clears a hand-set bend", automaticArrow?.bend === undefined
+    && automaticArrow?.style?.route === "curved", JSON.stringify(automaticArrow));
+  check("a straightened arrow is back to two round ends and a midpoint", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection [data-handle]")].map(handle => handle.dataset.handle);
+    return !document.querySelector("#drawingSelection .drawing-selection-box") && handles.join() === "start,end,midpoint";
+  })()`));
+
   await pressKey("l", "KeyL", 76);
   check("L opens the line panel with Background and Edges", await evaluate(cdp, `(() => {
     return !document.getElementById("drawingStylePanel").hidden
@@ -5817,24 +5887,31 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await styleButton("fill", "Amber");
   await styleButton("edges", "Rounded corners");
   await gesture([790, 570]);
+  check("a click-to-draw line keeps the Line tool until it is finished",
+    await evaluate(cdp, `document.getElementById("drawingCanvas").dataset.tool === "line"`));
   await gesture([1060, 570]);
   await gesture([1060, 780]);
   await gesture([790, 570]);
+  check("closing a line returns the canvas to Select", await evaluate(cdp, selectActive));
   const closedLine = (await savedElements()).at(-1);
   check("clicking the first point closes a styled line", closedLine.type === "line" && closedLine.closed
     && closedLine.vertices.length === 1 && closeTo(closedLine.vertices[0], [1060, 570])
     && closedLine.style?.edges === "rounded" && closedLine.style.fill === "#f0c879", JSON.stringify(closedLine));
+  await choose("line");
   await gesture([730, 910]);
   await gesture([940, 880]);
   await gesture([1130, 910]);
   await pressKey("Enter", "Enter", 13);
+  check("Enter finishes a line and returns the canvas to Select", await evaluate(cdp, selectActive));
   const openLine = (await savedElements()).at(-1);
   check("Enter finishes an open line with its intermediate point", openLine.id !== closedLine.id
     && !!openLine.vertices?.length && !openLine.closed);
+  await choose("line");
   await gesture([720, 840]);
   await gesture([840, 850]);
   await pressKey("Escape", "Escape", 27);
   equal("Escape discards unfinished line segments", (await savedElements()).at(-1).id, openLine.id);
+  check("Escape leaves the cancelled line in Select", await evaluate(cdp, selectActive));
   await cdp.send("Page.reload");
   await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
   check("only the closed line paints its saved background on reload", await evaluate(cdp, `(() => {
@@ -5849,6 +5926,30 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await gesture([1060, 570], [1120, 600]);
   const editedLine = (await savedElements()).find(({ id }) => id === closedLine.id);
   check("dragging a line handle edits its intermediate vertex", closeTo(editedLine?.vertices?.[0], [1120, 600]));
+
+  // A two-point line bends from its midpoint the same way a two-point arrow does.
+  await choose("line");
+  const lineStart = await scenePoint(0.36, 0.66);
+  const lineEnd = await scenePoint(0.6, 0.78);
+  const lineMiddle = [Math.round((lineStart[0] + lineEnd[0]) / 2), Math.round((lineStart[1] + lineEnd[1]) / 2)];
+  await gesture(lineStart, lineEnd);
+  await gesture(lineMiddle);
+  check("a two-point line paints round ends and a midpoint instead of a frame", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection [data-handle]")].map(handle => handle.dataset.handle);
+    return !document.querySelector("#drawingSelection .drawing-selection-box")
+      && handles.join() === "start,end,midpoint";
+  })()`));
+  const lineBendTarget = await scenePoint(0.48, 0.56);
+  await gesture(lineMiddle, lineBendTarget);
+  const bentLine = (await savedElements()).find(({ type, bend }) => type === "line" && bend);
+  check("dragging a line's midpoint curves it through the pointer", closeTo(bentLine?.bend, lineBendTarget),
+    JSON.stringify(bentLine));
+  check("a bent line paints its frame corners and a round handle at every point", await evaluate(cdp, `(() => {
+    const handles = [...document.querySelectorAll("#drawingSelection [data-handle]")].map(handle => handle.dataset.handle);
+    return Boolean(document.querySelector("#drawingSelection .drawing-selection-box"))
+      && handles.join() === "nw,ne,se,sw,start,bend,end"
+      && document.querySelectorAll("#drawingSelection .drawing-point-handle").length === 3;
+  })()`));
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
@@ -5866,6 +5967,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   }
   const mobileLine = (await savedElements()).at(-1);
   check("touch taps close a line at 390px", mobileLine.id !== openLine.id && mobileLine.closed === true);
+  check("a touch tap that closes a line returns to Select", await evaluate(cdp, selectActive));
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await waitForExpression(cdp, `(() => {
@@ -5911,9 +6013,12 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   check("the pencil saves pen pressure samples and its style", pen.type === "pencil" && pen.style?.pressure === "variable"
     && pen.style.stroke === "#d94b58" && pen.style.fill === "#f0c879" && pen.style.width === 3 && pen.style.opacity === 65
     && pen.pressures.length === pen.points.length && pen.pressures[0] < 60 && pen.pressures.at(-1) > 190, JSON.stringify(pen));
+  check("a finished pen stroke keeps the Pencil active", await evaluate(cdp, pencilActive));
   const mouse = await tracePencil([[850, 710], [858, 710], [1020, 735], [1040, 755]], "mouse");
+  check("a second stroke draws without choosing the Pencil again", mouse.id !== pen.id);
   check("mouse strokes fall back to varying pressure", mouse.pressures?.length === mouse.points.length
     && new Set(mouse.pressures).size > 1, JSON.stringify(mouse));
+  check("a finished mouse pencil stroke keeps the Pencil active", await evaluate(cdp, pencilActive));
   await cdp.send("Page.reload");
   await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
   check("pencil pressure and background both render after reload", await evaluate(cdp, `(() => {
@@ -6362,7 +6467,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     afterPaste.length === beforePaste.length * 2
       && new Set(afterPaste.map(({ id }) => id)).size === afterPaste.length,
     JSON.stringify({ before: beforePaste.length, after: afterPaste.length }));
-  const withoutPosition = ({ id, start, end, at, points, vertices, ...rest }) => rest;
+  const withoutPosition = ({ id, start, end, at, points, vertices, bend, ...rest }) => rest;
   const content = elements => elements.map(element => JSON.stringify(withoutPosition(element))).sort().join("|");
   check("a pasted object keeps its type, style, and content",
     content(afterPaste.slice(beforePaste.length)) === content(beforePaste));

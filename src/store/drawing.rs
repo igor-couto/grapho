@@ -24,7 +24,8 @@ const IMAGE_OPTIONS_VERSION: u32 = 13;
 const ROTATION_VERSION: u32 = 14;
 const TEXT_SCALE_VERSION: u32 = 15;
 const TEXT_BACKGROUND_VERSION: u32 = 16;
-const SCENE_VERSION: u32 = TEXT_BACKGROUND_VERSION;
+const LINE_BEND_VERSION: u32 = 17;
+const SCENE_VERSION: u32 = LINE_BEND_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
@@ -229,6 +230,10 @@ struct Endpoints {
     vertices: Vec<Point>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     closed: bool,
+    /// A point the shaft curves through at its middle. Only an open arrow or a
+    /// line without intermediate vertices can carry one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bend: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     angle: Option<f64>,
 }
@@ -374,6 +379,24 @@ fn is_rotating_shape(element: &DrawingElement) -> bool {
     )
 }
 
+/// An arrow or a line can curve through one midpoint. It never combines with
+/// intermediate points or a closed path, and an elbow arrow's right angles are
+/// not a curve.
+fn is_valid_bend(element: &DrawingElement, shape: &Endpoints, version: u32) -> bool {
+    shape.bend.is_none_or(|bend| {
+        version >= LINE_BEND_VERSION
+            && matches!(element, DrawingElement::Line(_) | DrawingElement::Arrow(_))
+            && shape.vertices.is_empty()
+            && !shape.closed
+            && bend[0].abs() <= MAX_COORDINATE
+            && bend[1].abs() <= MAX_COORDINATE
+            && !matches!(
+                shape.style.as_ref().and_then(|style| style.route.as_ref()),
+                Some(ArrowRoute::Elbow)
+            )
+    })
+}
+
 impl ShapeStyle {
     fn is_valid_for(&self, element: &DrawingElement, version: u32) -> bool {
         if version < SHAPE_STYLE_VERSION
@@ -486,6 +509,7 @@ impl DrawingScene {
                                 && matches!(element, DrawingElement::Line(_))
                                 && (!shape.closed || !shape.vertices.is_empty())
                                 && shape.vertices.iter().copied().all(on_canvas)))
+                        && is_valid_bend(element, shape, version)
                         && is_valid_angle(shape.angle, version)
                         && (shape.angle.is_none() || is_rotating_shape(element))
                         && shape
