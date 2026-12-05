@@ -292,20 +292,27 @@ export function drawingTextLayout({ text, style, scale }) {
 
 function renderText(element) {
   const { at: [x, y], style } = element;
-  const { fontSize, fontFamily, lineHeight, align, lines, width } = drawingTextLayout(element);
+  const { fontSize, fontFamily, lineHeight, align, lines, width, height } = drawingTextLayout(element);
   const anchors = { left: "start", center: "middle", right: "end" };
   const textX = x + ({ left: 0, center: width / 2, right: width })[align];
-  const node = svg("text", {
+  const attributes = {
     "font-size": fontSize, "font-family": fontFamily, "text-anchor": anchors[align],
-    fill: style?.stroke ?? "currentColor", stroke: "none", opacity: (style?.opacity ?? 100) / 100,
-  });
+    fill: style?.stroke ?? "currentColor", stroke: "none",
+  };
+  // The fill is a background behind the whole label, so it fades with the
+  // writing as one object rather than sitting under a transparent label.
+  if (!style?.fill) attributes.opacity = (style?.opacity ?? 100) / 100;
+  const node = svg("text", attributes);
   node.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
   lines.forEach((line, index) => {
     const span = svg("tspan", { x: textX, y: y + fontSize + index * lineHeight });
     span.textContent = line;
     node.append(span);
   });
-  return node;
+  if (!style?.fill) return node;
+  const group = svg("g", { opacity: (style.opacity ?? 100) / 100 });
+  group.append(svg("rect", { x, y, width, height, fill: style.fill }), node);
+  return group;
 }
 
 function strokeWidth(style) {

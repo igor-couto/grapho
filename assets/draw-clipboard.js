@@ -61,7 +61,7 @@ const STYLE_KEYS = {
   line: ["stroke", "fill", "width", "pattern", "roughness", "opacity", "edges"],
   pencil: ["stroke", "fill", "width", "pressure", "opacity"],
   image: ["edges", "opacity"],
-  text: ["stroke", "font_family", "font_size", "text_align", "opacity"],
+  text: ["stroke", "fill", "font_family", "font_size", "text_align", "opacity"],
 };
 
 function oneOf(...values) {

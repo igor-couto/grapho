@@ -36,7 +36,7 @@ const ELEMENTS = [
     id: "text-id", type: "text", at: [5, 6], text: "Hello\nworld", scale: 2.5, angle: 0.1,
     style: {
       font_family: "hand_drawn", font_size: "xl", text_align: "center",
-      stroke: "#bf720b", opacity: 60,
+      stroke: "#bf720b", fill: "#f0c879", opacity: 60,
     },
   },
   {
@@ -135,7 +135,7 @@ test("only a line can carry intermediate points or close its path", () => {
   }), { type: "rectangle", start: [0, 0], end: [10, 10] });
 });
 
-test("a label keeps its writing, its scale, and a style every reader understands", () => {
+test("a label keeps its writing, its background, its scale, and a style every reader understands", () => {
   assert.deepEqual(decodeOne({ type: "text", at: [2, 3], text: "Hi\nall" }), {
     type: "text", at: [2, 3], text: "Hi\nall",
   });
@@ -152,6 +152,12 @@ test("a label keeps its writing, its scale, and a style every reader understands
     type: "text", at: [0, 0], text: "Hi",
     style: { font_family: "hand_drawn", font_size: "xl", text_align: "right" },
   });
+  assert.deepEqual(decodeOne({
+    type: "text", at: [0, 0], text: "Hi", style: { fill: "#f0c879" },
+  }), { type: "text", at: [0, 0], text: "Hi", style: { fill: "#f0c879" } });
+  for (const fill of ["#12345", "red", "#f0c87", 7, null]) {
+    assert.equal(decodeOne({ type: "text", at: [0, 0], text: "Hi", style: { fill } }), null, String(fill));
+  }
   assert.equal(decodeOne({
     type: "text", at: [0, 0], text: "Hi", style: { font_size: "huge" },
   }), null);

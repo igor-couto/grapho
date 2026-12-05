@@ -295,8 +295,9 @@ and crop insets in source pixels. Cropping clips the embedded image without
 rewriting its bitmap. Version 14 adds an optional rotation angle for text,
 shapes, pencil strokes, and images. Version 15 adds an optional text scale that
 multiplies the font preset; it is bounded to 0.25 through 16 and omitted at one.
-The drawing page requests
-`?scene=true&version=15` and fits the saved scene on opening. Middle-button
+Version 16 adds an optional background color for text labels, painted behind the
+label's writing. The drawing page requests
+`?scene=true&version=16` and fits the saved scene on opening. Middle-button
 dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client

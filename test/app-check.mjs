@@ -5253,7 +5253,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=15").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=16").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
   await openBackground();
@@ -5308,7 +5308,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 15);
+  equal("the drawing file has the current scene version", disk.version, 16);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -6018,6 +6018,38 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && text.children.length === 2 && Number(text.firstElementChild.getAttribute("x")) > ${styledText.at[0]}
       && [...document.fonts].some(font => font.family === "Kalam" && font.status === "loaded");
   })()`));
+  // A label can paint a background color behind its writing.
+  await pressKey("t", "KeyT", 84);
+  await evaluate(cdp, `if (document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
+  check("T offers a label background", await evaluate(cdp, `(() => {
+    return !document.getElementById("drawingStylePanel").hidden
+      && !document.getElementById("drawingStyleBackground").hidden
+      && document.querySelectorAll('[data-shape-style="fill"] .is-swatch').length === 5;
+  })()`));
+  await styleButton("fill", "Amber");
+  await gesture([850, 430]);
+  await waitForExpression(cdp, `document.activeElement?.id === "drawingTextEditor"`, PAGE_TIMEOUT_MS);
+  await cdp.send("Input.insertText", { text: "Backed label" });
+  await pressKey("Enter", "Enter", 13, 2);
+  const backedText = (await savedElements()).at(-1);
+  check("text saves its background color", backedText.type === "text"
+    && backedText.style?.fill === "#f0c879", JSON.stringify(backedText));
+  await cdp.send("Page.reload");
+  await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
+  check("a text background paints behind the label", await evaluate(cdp, `(() => {
+    const label = document.querySelector('[data-element-id="${backedText.id}"]');
+    const background = label?.querySelector("rect");
+    const text = label?.querySelector("text");
+    return label?.tagName === "g" && background?.getAttribute("fill") === "#f0c879"
+      && background.getAttribute("stroke") === null
+      && Number(background.getAttribute("width")) > 0 && Number(background.getAttribute("height")) > 0
+      && text?.textContent === "Backed label";
+  })()`));
+  await choose("select");
+  await gesture([860, 440]);
+  await styleButton("fill", "Transparent");
+  const clearedText = (await savedElements()).find(({ id }) => id === backedText.id);
+  check("Transparent removes a saved text background", clearedText?.style?.fill === undefined);
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await waitForExpression(cdp, "innerWidth === 390", PAGE_TIMEOUT_MS);
   await choose("text");

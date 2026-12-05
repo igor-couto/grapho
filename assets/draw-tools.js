@@ -318,6 +318,10 @@ export function createDrawingTools({
     editor.style.textAlign = layout.align;
     const color = editing.style?.stroke ?? "var(--ink)";
     editor.style.color = `color-mix(in srgb, ${color} ${editing.style?.opacity ?? 100}%, transparent)`;
+    const fill = editing.style?.fill;
+    editor.style.background = fill
+      ? `color-mix(in srgb, ${fill} ${editing.style?.opacity ?? 100}%, transparent)`
+      : "";
     const left = (textAt[0] - viewBox.x) * scale;
     const top = (textAt[1] - viewBox.y) * scale;
     editor.style.left = left + "px";

@@ -2,13 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   drawingTextLayout, elementAngle, elementBounds, elementLocalPoint, elementWithAngle, elementWorldBounds, elementWorldPoint,
-  hitsSegment, hitTest, moveElement, normalizeAngle, resizeElement, resizeRotatedElement, resizeTextCentered, rotatePoint,
-  selectionHandles, simulatedPencilPressure,
+  hitsSegment, hitTest, moveElement, normalizeAngle, renderElement, resizeElement, resizeRotatedElement,
+  resizeTextCentered, rotatePoint, selectionHandles, simulatedPencilPressure,
 } from "../assets/draw-geometry.js";
 
 // The geometry module measures text with a canvas, which Node does not have.
 // This stub gives every character half the font size in width so scaling can be
-// checked without a browser.
+// checked without a browser. It also builds plain nodes for renderElement, whose
+// output the background test reads like an SVG tree.
+function svgNode(tag) {
+  return {
+    tagName: tag, attributes: {}, children: [], dataset: {}, value: "",
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    setAttributeNS(_namespace, name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+    append(...children) { this.children.push(...children); },
+    get textContent() { return this.value + this.children.map(child => child.textContent).join(""); },
+    set textContent(value) { this.value = String(value); },
+  };
+}
+
 globalThis.document ??= {
   createElement: () => {
     const context = {
@@ -19,6 +32,7 @@ globalThis.document ??= {
     };
     return { getContext: () => context };
   },
+  createElementNS: (_namespace, tag) => svgNode(tag),
 };
 
 test("an outlined shape can be selected inside, and only inside its actual contour", () => {
@@ -250,6 +264,32 @@ test("a text label offers four corner handles and resizes by its font scale", ()
   const largePreset = resizeElement({ ...text, style: { font_size: "xl" } }, "se", [400, 250]);
   assert.equal(largePreset.scale, 2);
   assert.equal(drawingTextLayout(largePreset).fontSize, 120);
+});
+
+test("a text background follows the label's own layout box", () => {
+  const label = {
+    id: "label", type: "text", at: [100, 100], text: "Hello",
+    style: { fill: "#f0c879", opacity: 60 },
+  };
+  const node = renderElement(label);
+  assert.equal(node.tagName, "g");
+  assert.equal(node.dataset.elementId, "label");
+  const [background, writing] = node.children;
+  assert.equal(background.tagName, "rect");
+  assert.deepEqual(
+    ["x", "y", "width", "height"].map(name => Number(background.getAttribute(name))),
+    [100, 100, 60, 30],
+  );
+  assert.equal(background.getAttribute("fill"), "#f0c879");
+  // Opacity fades the fill and the writing as one label.
+  assert.equal(node.getAttribute("opacity"), "0.6");
+  assert.equal(writing.tagName, "text");
+  assert.equal(writing.textContent, "Hello");
+  assert.equal(writing.getAttribute("opacity"), null);
+
+  const plain = renderElement({ ...label, style: undefined });
+  assert.equal(plain.tagName, "text");
+  assert.equal(plain.getAttribute("opacity"), "1");
 });
 
 test("text resizing keeps the opposite corner fixed and stays inside the drag limits", () => {
