@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardText, encodeDrawingClipboard,
+  DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardRoundTrips, drawingClipboardText,
+  encodeDrawingClipboard,
 } from "../assets/draw-clipboard.js";
 
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -156,6 +157,25 @@ test("a label keeps its writing, its scale, and a style every reader understands
   }), null);
 });
 
+test("a label the store accepts round-trips however long it is", () => {
+  // src/store/drawing.rs has no label-length rule; the drawing request's byte
+  // limit is the only bound, so the reader must not add one of its own.
+  const text = "a".repeat(100001);
+  assert.deepEqual(decodeOne({ type: "text", at: [2, 3], text }), {
+    type: "text", at: [2, 3], text,
+  });
+  const encoded = encodeDrawingClipboard([{ id: "long", type: "text", at: [2, 3], text }]);
+  assert.equal(decodeDrawingClipboard(encoded).length, 1);
+});
+
+test("a scene with more elements than the clipboard used to allow round-trips", () => {
+  // The store bounds a scene by the request's bytes, not by an element count.
+  const elements = Array.from({ length: 20001 }, () => ({
+    type: "rectangle", start: [0, 0], end: [10, 10],
+  }));
+  assert.equal(decodeDrawingClipboard(encodeDrawingClipboard(elements)).length, elements.length);
+});
+
 test("styles are kept only where the element type can carry them", () => {
   assert.deepEqual(decodeOne({
     type: "rectangle", start: [0, 0], end: [10, 10],
@@ -235,4 +255,17 @@ test("the plain-text flavor carries only the writing in the selection", () => {
   assert.equal(drawingClipboardText(ELEMENTS), "Hello\nworld");
   assert.equal(drawingClipboardText([ELEMENTS[0], ELEMENTS[3]]), "");
   assert.equal(drawingClipboardText([]), "");
+});
+
+test("a cut goes ahead only when the paste reader rebuilds every selected object", () => {
+  const label = { type: "text", at: [1, 2], text: "Keep me" };
+  const payload = encodeDrawingClipboard([label]);
+  assert.equal(drawingClipboardRoundTrips(payload, 1), true);
+  // The reader drops the unknown element, so a cut of the two selected elements
+  // has to be refused even though the label itself would survive.
+  assert.equal(drawingClipboardRoundTrips(
+    JSON.stringify({ version: 1, elements: [label, { type: "unknown" }] }), 2,
+  ), false);
+  assert.equal(drawingClipboardRoundTrips(payload, 2), false);
+  assert.equal(drawingClipboardRoundTrips(null, 0), false);
 });

@@ -1,7 +1,7 @@
 import { createDrawingTools } from "./draw-tools.js";
 import { createDrawingStyle } from "./draw-style.js";
 import { createDrawingImageActions } from "./draw-image.js";
-import { DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardText, encodeDrawingClipboard } from "./draw-clipboard.js";
+import { DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardRoundTrips, drawingClipboardText, encodeDrawingClipboard } from "./draw-clipboard.js";
 import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 
 const DEFAULT_TITLE = "Untitled drawing";
@@ -139,18 +139,27 @@ document.addEventListener("copy", event => {
 
 document.addEventListener("cut", event => {
   if (!acceptsDrawingCommand(event) || !event.clipboardData) return;
-  if (!writeDrawingSelection(event.clipboardData)) return;
+  // A cut deletes the objects, so it only goes ahead when the payload a paste
+  // reads back rebuilds every one of them.
+  if (!writeDrawingSelection(event.clipboardData, true)) return;
   event.preventDefault();
   tools.removeSelection();
 });
 
-function writeDrawingSelection(clipboard) {
+function writeDrawingSelection(clipboard, requireRoundTrip = false) {
   // A DOM text selection, such as in the title field, keeps the browser's copy.
   if (document.getSelection()?.isCollapsed === false) return false;
   const selected = tools.selectedElements();
   if (!selected.length) return false;
   const payload = encodeDrawingClipboard(selected);
   if (!payload) return false;
+  // Check before touching the clipboard or the scene, so a refused cut leaves
+  // both alone. A copy still writes the plain-text and picture flavors when the
+  // private one would not read back.
+  if (requireRoundTrip
+      && !drawingClipboardRoundTrips(payload, selected.length, MAX_DRAWING_REQUEST)) {
+    return false;
+  }
   clipboard.setData(DRAWING_CLIPBOARD_TYPE, payload);
   const text = drawingClipboardText(selected);
   if (text) clipboard.setData("text/plain", text);

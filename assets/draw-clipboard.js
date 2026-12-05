@@ -13,13 +13,15 @@ export const DRAWING_CLIPBOARD_TYPE = "application/x-grapho-drawing+json";
 
 const FORMAT_VERSION = 1;
 const MAX_COORDINATE = 65535; // The scene's DRAWING_COORDINATE_LIMIT.
-const MAX_ELEMENTS = 20000;
-const MAX_TEXT_LENGTH = 100000;
 const MAX_ALT_LENGTH = 160;
 const MAX_LINK_LENGTH = 2048;
 const MAX_IMAGE_SOURCE_LENGTH = 24 * 1024 * 1024;
 const TEXT_SCALE_MIN = 0.25;
 const TEXT_SCALE_MAX = 16;
+// The drawing request's body limit, which is the size bound the store has. The
+// reader adds no per-element caps of its own: a selection the store accepts has
+// to paste back unchanged however many elements it holds or however long its
+// labels are.
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
 
 const INVALID = Symbol("invalid");
@@ -190,7 +192,7 @@ function readCrop(value) {
 function readText(raw) {
   const at = readPoint(raw.at);
   const text = typeof raw.text === "string" ? raw.text : "";
-  if (!at || !text || text.length > MAX_TEXT_LENGTH) return null;
+  if (!at || !text) return null;
   const style = readStyle(raw.style, "text");
   const scale = readTextScale(raw.scale);
   const angle = readAngle(raw.angle);
@@ -317,9 +319,15 @@ export function decodeDrawingClipboard(text, maxBytes = DEFAULT_MAX_BYTES) {
   if (!isRecord(payload) || payload.version !== FORMAT_VERSION || !Array.isArray(payload.elements)) {
     return null;
   }
-  if (!payload.elements.length || payload.elements.length > MAX_ELEMENTS) return null;
+  if (!payload.elements.length) return null;
   const elements = payload.elements.map(readElement).filter(Boolean);
   return elements.length ? elements : null;
+}
+
+// Whether a written payload can be read back in full. A cut deletes the objects
+// afterwards, so it may only go ahead when a paste would rebuild every element.
+export function drawingClipboardRoundTrips(text, count, maxBytes = DEFAULT_MAX_BYTES) {
+  return decodeDrawingClipboard(text, maxBytes)?.length === count;
 }
 
 // The plain-text flavor carries the writing in the selection, so a copied

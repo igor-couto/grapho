@@ -329,7 +329,12 @@ paste that is already on screen lands beside its source; one from another
 drawing is centred in the view. The reader checks that JSON against the same
 rules as `src/store/drawing.rs`, because another page can write any clipboard
 type: a field or element the store would reject is dropped before it can make
-the drawing unsavable. Copy also writes the labels as plain text and a single
+the drawing unsavable. Those store rules are the only schema the reader
+enforces; it adds no per-element caps of its own, because the drawing request's
+byte limit already bounds the payload and a selection the store accepts has to
+paste back unchanged. A cut removes the objects only after the payload it wrote
+decodes back to the whole selection; otherwise it leaves the scene and the
+clipboard alone. Copy also writes the labels as plain text and a single
 picture as an embedded `<img>`, so a copy still works outside Draw.
 
 The home page shows documents as rows or as grid cards. A grid card leads with a
