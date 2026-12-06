@@ -127,6 +127,11 @@ it around its centre. Use the eraser to remove objects.
 Select one or more objects and press `Ctrl+C`, `Ctrl+X`, or `Ctrl+V` to copy,
 cut, or paste them; a paste keeps every object's style and can go to another
 drawing.
+Right-click the canvas for the same actions plus **Duplicate**,
+**Flip Horizontal**, **Flip Vertical**, **Lock**, and **Delete**. A locked
+object looks normal until it is selected, and then shows a dashed frame and a
+lock badge; it cannot be moved, resized, rotated, erased, or deleted until the
+badge is clicked.
 Paste an image, drag an image file onto the canvas, or use **Add image** to
 embed a picture at its original dimensions and quality. The saved drawing,
 including its embedded images, must fit within 24 MiB.

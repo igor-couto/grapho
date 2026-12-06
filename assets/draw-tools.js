@@ -1,8 +1,8 @@
 import {
   drawingTextLayout, elementAngle, elementBounds, elementCenter, elementWithAngle, elementWorldBounds,
-  elementWorldPoint, hitTest, hitsSegment, isCornerHandle, isRotatable, moveElement, renderElement,
-  resizeCentered, resizeElement, resizeRotatedElement, selectionHandles, simulatedPencilPressure,
-  updatePencilStroke, DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
+  elementLocalPoint, elementTransform, elementWorldPoint, flipElement, hitTest, hitsSegment, isCornerHandle,
+  isRotatable, moveElement, renderElement, resizeCentered, resizeElement, resizeRotatedElement,
+  selectionHandles, simulatedPencilPressure, updatePencilStroke, DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
 } from "./draw-geometry.js";
 
 const BASE_SIZE = 1000;
@@ -11,6 +11,8 @@ const SCENE_BOUNDS = { left: MIN_COORDINATE, top: MIN_COORDINATE, right: MAX_COO
 const ROTATION_HANDLE_OFFSET = 20; // screen pixels above the frame
 const ROTATION_HANDLE_RADIUS = 4.5;
 const ROTATION_SNAP = Math.PI / 12;
+const LOCK_HANDLE_RADIUS = 10; // screen pixels, the locked selection's badge
+const LOCK_HANDLE_OFFSET = 12;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const samePoint = (a, b) => a[0] === b[0] && a[1] === b[1];
 
@@ -154,6 +156,12 @@ export function createDrawingTools({
     return getElements().filter(element => selected.has(element.id));
   }
 
+  // Locked objects are readable and copyable, but every edit skips them the
+  // way the eraser and the drag handles do.
+  function unlockedElements() {
+    return selectedElements().filter(element => !element.locked);
+  }
+
   function updateSelection(ids) {
     const next = new Set(ids);
     if (next.size === selected.size && [...next].every(id => selected.has(id))) return;
@@ -183,32 +191,76 @@ export function createDrawingTools({
     return [(box.left + box.right) / 2, box.top - (ROTATION_HANDLE_OFFSET + ROTATION_HANDLE_RADIUS) * scale];
   }
 
+  // A locked selection paints a dashed frame and one badge instead of the
+  // resize and rotation handles. The badge sits outside the frame's top right
+  // corner and is the way back to an editable object.
+  function lockHandleGeometry(element, scale = unitsPerPixel()) {
+    const box = elementWorldBounds(element);
+    const radius = LOCK_HANDLE_RADIUS * scale;
+    return {
+      radius,
+      point: [
+        Math.min(box.right + LOCK_HANDLE_OFFSET * scale, view.right - radius),
+        Math.max(box.top - LOCK_HANDLE_OFFSET * scale, view.top + radius),
+      ],
+    };
+  }
+
+  function lockHandleHit(element, point, tolerance, scale = unitsPerPixel()) {
+    const { radius, point: [x, y] } = lockHandleGeometry(element, scale);
+    return Math.hypot(point[0] - x, point[1] - y) <= radius + tolerance;
+  }
+
+  function paintLockHandle(element, scale) {
+    const { radius, point: [x, y] } = lockHandleGeometry(element, scale);
+    const button = overlayShape("g", "drawing-lock-handle", {
+      role: "button", "aria-label": "Unlock", "data-lock-handle": "true",
+    });
+    overlayShape("circle", "", { cx: x, cy: y, r: radius }, button);
+    const size = radius * 0.9;
+    overlayShape("path", "drawing-lock-shackle", {
+      d: `M${x - size * 0.28} ${y - size * 0.02}`
+        + `v${-size * 0.12}a${size * 0.28} ${size * 0.28} 0 0 1 ${size * 0.56} 0v${size * 0.12}`,
+    }, button);
+    overlayShape("rect", "drawing-lock-body", {
+      x: x - size * 0.42, y: y - size * 0.02,
+      width: size * 0.84, height: size * 0.5, rx: size * 0.1,
+    }, button);
+    const title = overlayShape("title", "", {}, button);
+    title.textContent = "Unlock";
+    return button;
+  }
+
   function paintSelection(elements = selectedElements()) {
     overlay.replaceChildren();
     if (tool !== "select" || editing || !elements.length) return;
     const single = elements.length === 1 ? elements[0] : null;
     const scale = unitsPerPixel();
     const box = single ? elementBounds(single) : unionBounds(elements);
+    const locked = elements.every(element => element.locked);
     // A two-point line or arrow is edited through its own handles rather than
     // through a rectangle frame: the writer grabs either end or the middle.
     // A bend or a click-to-draw vertex gives it more than one segment, and the
     // frame comes back with the corner handles, the way Excalidraw switches.
     const linear = single !== null && (single.type === "line" || single.type === "arrow");
     const pointCount = linear ? 2 + (single.vertices?.length ?? 0) + (single.bend ? 1 : 0) : 0;
-    const showFrame = !linear || pointCount > 2;
-    // A single element's frame follows its own rotation; a multiple selection
-    // keeps an upright frame around the union of the rotated shapes.
+    // A locked object has no handles to drag, so it always shows the frame
+    // that marks it, dashes and all.
+    const showFrame = locked || !linear || pointCount > 2;
+    // A single element's frame follows its own rotation and mirror; a multiple
+    // selection keeps an upright frame around the union of the shapes.
     const frame = document.createElementNS(canvas.namespaceURI, "g");
     overlay.append(frame);
-    const angle = single ? elementAngle(single) : 0;
-    if (angle) {
-      const [centerX, centerY] = elementCenter(single);
-      frame.setAttribute("transform", `rotate(${angle * 180 / Math.PI} ${centerX} ${centerY})`);
-    }
+    const transform = single ? elementTransform(single) : "";
+    if (transform) frame.setAttribute("transform", transform);
     if (showFrame) {
-      overlayRect("drawing-selection-box", box.left, box.top, box.right - box.left, box.bottom - box.top, frame);
+      overlayRect("drawing-selection-box" + (locked ? " is-locked" : ""), box.left, box.top, box.right - box.left, box.bottom - box.top, frame);
     }
     if (!single) return;
+    if (single.locked) {
+      paintLockHandle(single, scale);
+      return;
+    }
     if (linear) {
       paintLinearHandles(selectionHandles(single), scale, frame);
       return;
@@ -494,9 +546,9 @@ export function createDrawingTools({
   }
 
   // A finished drawing gesture hands the canvas back to Select, so the writer
-  // does not have to press V between shapes, sweeps, or labels. A click-to-draw
-  // line is not finished until its path is closed or ended, and the pencil
-  // stays armed for the next stroke.
+  // does not have to press V between shapes or labels. A click-to-draw line is
+  // not finished until its path is closed or ended, and the pencil and eraser
+  // stay armed for the next stroke or sweep.
   function returnToSelect() {
     if (tool !== "select") setTool("select");
   }
@@ -513,22 +565,67 @@ export function createDrawingTools({
 
   function removeSelection() {
     cancel();
-    if (!selected.size) return false;
-    const next = getElements().filter(element => !selected.has(element.id));
-    updateSelection([]);
+    const ids = new Set(unlockedElements().map(element => element.id));
+    if (!ids.size) return false;
+    const next = getElements().filter(element => !ids.has(element.id));
+    // A locked object that shared the selection stays selected.
+    updateSelection(selectedElements().filter(element => !ids.has(element.id)).map(element => element.id));
     commit(next);
     return true;
   }
 
   function duplicateSelection() {
     cancel();
-    const originals = selectedElements();
+    const originals = unlockedElements();
     if (!originals.length) return false;
-    const copies = moveGroup(originals, unionBounds(originals), 16, 16, view).map(element => ({ ...element, id: newId() }));
+    const copies = moveGroup(originals, unionBounds(originals), 16, 16, view)
+      .map(element => ({ ...element, id: newId() }));
+    // A copy is a new object: it starts editable even when its source is locked.
+    for (const copy of copies) delete copy.locked;
     if (!commit([...getElements(), ...copies])) return false;
     updateSelection(copies.map(element => element.id));
     paintSelection(copies);
     return true;
+  }
+
+  // A flip mirrors an element in place. It only ever targets unlocked objects;
+  // the menu disables it when every selected object is locked.
+  function flipSelection(axis) {
+    cancel();
+    const ids = new Set(unlockedElements().map(element => element.id));
+    if (!ids.size) return false;
+    const next = getElements().map(element => ids.has(element.id) ? flipElement(element, axis) : element);
+    if (!commit(next)) return false;
+    paintSelection();
+    return true;
+  }
+
+  // Lock or unlock every selected object. Locking is reversible from the
+  // object's own selection badge, so it protects the whole selection at once.
+  function setLocked(locked) {
+    cancel();
+    if (!selected.size) return false;
+    const next = getElements().map(element => {
+      if (!selected.has(element.id)) return element;
+      if (locked) return element.locked ? element : { ...element, locked: true };
+      if (!element.locked) return element;
+      const unlocked = { ...element };
+      delete unlocked.locked;
+      return unlocked;
+    });
+    if (!commit(next)) return false;
+    paintSelection();
+    return true;
+  }
+
+  // A right click on the canvas selects the object it lands on, the way the
+  // editor's image menu does, but leaves an empty-canvas click's selection be.
+  function selectAt(event) {
+    const rect = canvas.getBoundingClientRect();
+    const target = pick(pointAt(event, rect), (event.pointerType === "touch" ? 10 : 5) * viewBox.width / rect.width);
+    if (target && !selected.has(target.id)) updateSelection([target.id]);
+    paintSelection();
+    return target ?? null;
   }
 
   // Pasted elements arrive without ids. A copy that is already on screen lands
@@ -538,7 +635,13 @@ export function createDrawingTools({
   function pasteElements(elements, offset = 16) {
     cancel();
     if (!elements.length) return false;
-    const copies = elements.map(element => ({ ...element, id: newId() }));
+    // A pasted copy is a new object, so it starts editable even when the
+    // clipboard held a locked one.
+    const copies = elements.map(element => {
+      const copy = { ...element, id: newId() };
+      delete copy.locked;
+      return copy;
+    });
     const bounds = unionBounds(copies);
     const visible = bounds.left >= view.left && bounds.right <= view.right
       && bounds.top >= view.top && bounds.bottom <= view.bottom;
@@ -580,25 +683,34 @@ export function createDrawingTools({
     const originals = selectedElements();
     if (originals.length === 1) {
       const original = originals[0];
-      if (isRotatable(original.type)) {
-        const [handleX, handleY] = rotationHandleLocal(original, unitsPerPixel);
-        const [worldX, worldY] = elementWorldPoint(original, [handleX, handleY]);
-        const radius = (event.pointerType === "touch" ? 18 : 10) * unitsPerPixel;
-        if (Math.hypot(point[0] - worldX, point[1] - worldY) <= radius) {
-          const center = elementCenter(original);
-          return {
-            kind: "rotate", original, center,
-            startPointerAngle: Math.atan2(point[1] - center[1], point[0] - center[0]),
-            startElementAngle: elementAngle(original),
-          };
+      if (original.locked) {
+        // The badge is the only handle a locked object offers: clicking it
+        // hands the object back.
+        if (lockHandleHit(original, point, (event.pointerType === "touch" ? 8 : 3) * unitsPerPixel, unitsPerPixel)) {
+          setLocked(false);
+          return null;
         }
+      } else {
+        if (isRotatable(original.type)) {
+          const [handleX, handleY] = rotationHandleLocal(original, unitsPerPixel);
+          const [worldX, worldY] = elementWorldPoint(original, [handleX, handleY]);
+          const radius = (event.pointerType === "touch" ? 18 : 10) * unitsPerPixel;
+          if (Math.hypot(point[0] - worldX, point[1] - worldY) <= radius) {
+            const center = elementCenter(original);
+            return {
+              kind: "rotate", original, center,
+              startPointerAngle: Math.atan2(point[1] - center[1], point[0] - center[0]),
+              startElementAngle: elementAngle(original),
+            };
+          }
+        }
+        const radius = (event.pointerType === "touch" ? 14 : 7) * unitsPerPixel;
+        const handle = selectionHandles(original).find(({ point: [x, y] }) => {
+          const [worldX, worldY] = elementWorldPoint(original, [x, y]);
+          return Math.abs(worldX - point[0]) <= radius && Math.abs(worldY - point[1]) <= radius;
+        });
+        if (handle) return { kind: "resize", original, handle };
       }
-      const radius = (event.pointerType === "touch" ? 14 : 7) * unitsPerPixel;
-      const handle = selectionHandles(original).find(({ point: [x, y] }) => {
-        const [worldX, worldY] = elementWorldPoint(original, [x, y]);
-        return Math.abs(worldX - point[0]) <= radius && Math.abs(worldY - point[1]) <= radius;
-      });
-      if (handle) return { kind: "resize", original, handle };
     }
     const target = pick(point, (event.pointerType === "touch" ? 10 : 5) * unitsPerPixel);
     if (!target) {
@@ -613,12 +725,14 @@ export function createDrawingTools({
     if (!selected.has(target.id)) updateSelection(event.shiftKey ? [...selected, target.id] : [target.id]);
     const moving = selectedElements();
     paintSelection(moving);
+    // Clicks still select a locked object, but they never start a drag.
+    if (moving.some(element => element.locked)) return null;
     return { kind: "move", originals: moving, bounds: unionBounds(moving) };
   }
 
   function erase(start, end) {
     for (const element of getElements()) {
-      if (gesture.removed.has(element.id) || !hitsSegment(element, start, end, gesture.tolerance)) continue;
+      if (element.locked || gesture.removed.has(element.id) || !hitsSegment(element, start, end, gesture.tolerance)) continue;
       gesture.removed.add(element.id);
       nodes.get(element.id).node.setAttribute("visibility", "hidden");
     }
@@ -717,7 +831,7 @@ export function createDrawingTools({
     let action;
     if (tool === "text") {
       const target = pick(point, 3 * unitsPerPixel);
-      beginText(point, target?.type === "text" ? target : null);
+      beginText(point, target?.type === "text" && !target.locked ? target : null);
       return;
     }
     if (pendingLine) {
@@ -816,28 +930,28 @@ export function createDrawingTools({
     } else if (gesture.kind === "resize") {
       const { original, handle } = gesture;
       const rotated = elementAngle(original) !== 0;
+      const worldHandle = elementWorldPoint(original, handle.point);
       // Alt scales every object that has corner handles around its own centre
       // instead of pinning the opposite corner. The round point handles (line
       // ends, a bend, a vertex) keep their own drag.
       const centered = event.altKey && isCornerHandle(handle.name);
       // The midpoint follows the pointer itself so the new curve passes through
       // the spot the writer dragged to; the other handles keep their grab
-      // offset so the shape never jumps under the press.
+      // offset so the shape never jumps under the press. A turned or mirrored
+      // element's frame is not the page's frame, so resizeElement is handed the
+      // pointer target in the element's own coordinates.
       const bending = handle.name === "midpoint";
       const nextPoint = rotated ? point
-        : bending ? [clamp(point[0], view.left, view.right), clamp(point[1], view.top, view.bottom)]
-          : [
-            clamp(handle.point[0] + dx, view.left, view.right),
-            clamp(handle.point[1] + dy, view.top, view.bottom),
-          ];
-      const worldHandle = centered ? elementWorldPoint(original, handle.point) : null;
-      const centeredPoint = worldHandle ? [worldHandle[0] + dx, worldHandle[1] + dy] : null;
+        : elementLocalPoint(original, bending
+          ? [clamp(point[0], view.left, view.right), clamp(point[1], view.top, view.bottom)]
+          : [clamp(worldHandle[0] + dx, view.left, view.right), clamp(worldHandle[1] + dy, view.top, view.bottom)]);
+      const centeredPoint = [worldHandle[0] + dx, worldHandle[1] + dy];
       const unchanged = centered
         ? samePoint(centeredPoint, worldHandle)
         : rotated
-          ? samePoint(point, elementWorldPoint(original, handle.point))
+          ? samePoint(point, worldHandle)
           : bending
-            ? Math.hypot(point[0] - handle.point[0], point[1] - handle.point[1]) <= 2 * unitsPerPixel()
+            ? Math.hypot(point[0] - worldHandle[0], point[1] - worldHandle[1]) <= 2 * unitsPerPixel()
             : samePoint(nextPoint, handle.point);
       gesture.preview = unchanged ? original
         : centered ? resizeCentered(original, handle.name, centeredPoint)
@@ -906,8 +1020,9 @@ export function createDrawingTools({
     } else {
       paintSelection();
     }
-    // The pencil keeps drawing stroke after stroke; every other tool is done.
-    if (!pendingLine && tool !== "pencil") returnToSelect();
+    // The pencil and eraser keep working stroke after stroke; the other tools
+    // are done with a single gesture.
+    if (!pendingLine && tool !== "pencil" && tool !== "eraser") returnToSelect();
   });
 
   canvas.addEventListener("pointercancel", event => {
@@ -926,7 +1041,7 @@ export function createDrawingTools({
     if (!isReady() || tool !== "select" || event.button !== 0) return;
     const rect = canvas.getBoundingClientRect();
     const target = pick(pointAt(event, rect), 4 * viewBox.width / rect.width);
-    if (target?.type === "text") {
+    if (target?.type === "text" && !target.locked) {
       event.preventDefault();
       beginText(target.at, target);
     }
@@ -953,6 +1068,7 @@ export function createDrawingTools({
   canvas.dataset.tool = tool;
   return {
     setTool, render, fitViewport, removeSelection, duplicateSelection, pasteElements, clearSelection, selectAll, cancel,
+    flipSelection, setLocked, selectAt,
     finishText, selectedElements, addImage, imagePlacement, finishLine, paintLinePreview, getTool: () => tool,
     hasSelection: () => selected.size > 0,
     getEditingText: () => editing,

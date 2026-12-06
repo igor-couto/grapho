@@ -101,6 +101,21 @@ function readAngle(value) {
     : INVALID;
 }
 
+// Version 19 added per-object flags: an object can be locked and mirrored on
+// either axis. A payload from an older copy simply leaves them out.
+const ELEMENT_FLAGS = ["locked", "flip_x", "flip_y"];
+
+function readElementFlags(raw, element) {
+  for (const key of ELEMENT_FLAGS) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") return null;
+    // The store serializes a false flag away, so the reader does the same.
+    if (value) element[key] = true;
+  }
+  return element;
+}
+
 function readTextScale(value) {
   if (value === undefined) return undefined;
   return typeof value === "number" && Number.isFinite(value)
@@ -207,7 +222,7 @@ function readText(raw) {
   if (style !== undefined) element.style = style;
   if (scale !== undefined) element.scale = scale;
   if (angle !== undefined) element.angle = angle;
-  return element;
+  return readElementFlags(raw, element);
 }
 
 function readEndpoints(raw) {
@@ -247,7 +262,7 @@ function readEndpoints(raw) {
     // Arrows and lines keep their endpoint handles and never rotate.
     return null;
   }
-  return element;
+  return readElementFlags(raw, element);
 }
 
 function readPencil(raw) {
@@ -261,7 +276,7 @@ function readPencil(raw) {
   if (style !== undefined) element.style = style;
   if (pressures?.length) element.pressures = pressures;
   if (angle !== undefined) element.angle = angle;
-  return element;
+  return readElementFlags(raw, element);
 }
 
 function readImage(raw) {
@@ -285,7 +300,7 @@ function readImage(raw) {
   if (link !== undefined) element.link = link;
   if (crop !== undefined) element.crop = crop;
   if (angle !== undefined) element.angle = angle;
-  return element;
+  return readElementFlags(raw, element);
 }
 
 function readElement(raw) {

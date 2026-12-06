@@ -9,7 +9,8 @@ const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
 
 const ELEMENTS = [
   {
-    id: "rectangle-id", type: "rectangle", start: [10, 20], end: [110, 80], angle: 0.5,
+    id: "rectangle-id", type: "rectangle", start: [10, 20], end: [110, 80], angle: 0.5, locked: true,
+    flip_x: true,
     style: {
       stroke: "#d94b58", fill: "#f0c879", width: 3, pattern: "dashed",
       roughness: 2, edges: "rounded", opacity: 40,
@@ -34,6 +35,7 @@ const ELEMENTS = [
   },
   {
     id: "pencil-id", type: "pencil", points: [[1, 2], [3, 4]], pressures: [10, 200], angle: -0.25,
+    flip_y: true,
     style: { stroke: "#299456", fill: "#9ccba9", width: 2, pressure: "variable", opacity: 65 },
   },
   {
@@ -289,6 +291,33 @@ test("an image keeps the drawing's own bitmap, options, and crop", () => {
   assert.equal(decodeOne({ ...image, crop: { size: [30, 20], insets: [0, 10, 0, 10] } }), null);
   assert.equal(decodeOne({ ...image, crop: { size: [30], insets: [0, 0, 0, 0] } }), null);
   assert.equal(decodeOne({ ...image, style: { opacity: 101 } }), null);
+});
+
+test("lock and mirror flags round-trip and are read as booleans only", () => {
+  assert.deepEqual(decodeOne({
+    type: "rectangle", start: [0, 0], end: [10, 10], locked: true, flip_x: true,
+  }), {
+    type: "rectangle", start: [0, 0], end: [10, 10], locked: true, flip_x: true,
+  });
+  // What the store serializes away stays away when the payload is read back.
+  assert.deepEqual(decodeOne({
+    type: "rectangle", start: [0, 0], end: [10, 10], locked: false, flip_x: false, flip_y: false,
+  }), { type: "rectangle", start: [0, 0], end: [10, 10] });
+  // Every object type can carry the flags.
+  for (const element of [
+    { type: "text", at: [1, 2], text: "Hi" },
+    { type: "pencil", points: [[1, 2], [3, 4]] },
+    { type: "arrow", start: [1, 2], end: [3, 4] },
+    { type: "image", start: [1, 2], end: [30, 20], src: PNG },
+  ]) {
+    const decoded = decodeOne({ ...element, locked: true, flip_x: true, flip_y: true });
+    assert.deepEqual(decoded, { ...element, locked: true, flip_x: true, flip_y: true });
+  }
+  for (const key of ["locked", "flip_x", "flip_y"]) {
+    for (const value of [1, 0, "true", null, {}, []]) {
+      assert.equal(decodeOne({ type: "text", at: [0, 0], text: "Hi", [key]: value }), null, `${key} ${JSON.stringify(value)}`);
+    }
+  }
 });
 
 test("the plain-text flavor carries only the writing in the selection", () => {

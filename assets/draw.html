@@ -194,6 +194,18 @@
       </div>
     </div>
   </main>
+  <div class="popover-menu drawing-context-menu" id="drawingContextMenu" role="menu" aria-label="Drawing actions" tabindex="-1" hidden>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="copy">Copy</button>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="paste">Paste</button>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="cut">Cut</button>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="duplicate">Duplicate</button>
+    <div class="menu-rule" role="separator"></div>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="flip-horizontal">Flip Horizontal</button>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="flip-vertical">Flip Vertical</button>
+    <div class="menu-rule" role="separator"></div>
+    <button class="menu-item" type="button" role="menuitem" data-draw-context="lock">Lock</button>
+    <button class="menu-item menu-item-danger" type="button" role="menuitem" data-draw-context="delete">Delete</button>
+  </div>
   <dialog class="modal modal-small" id="drawingBackgroundDialog" aria-labelledby="drawingBackgroundTitle">
     <form class="modal-panel" method="dialog">
       <h2 id="drawingBackgroundTitle">Drawing background</h2>

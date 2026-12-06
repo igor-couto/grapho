@@ -5265,7 +5265,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=18").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=19").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
   check("desktop drawing tools float over a full canvas under a centered title", await evaluate(cdp, fillsViewport)
     && await evaluate(cdp, centeredTitle));
@@ -5322,7 +5322,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 18);
+  equal("the drawing file has the current scene version", disk.version, 19);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5465,6 +5465,8 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "select"`;
   const pencilActive = `document.getElementById("drawingCanvas").dataset.tool === "pencil"
     && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "pencil"`;
+  const eraserActive = `document.getElementById("drawingCanvas").dataset.tool === "eraser"
+    && document.querySelector('#drawingToolbar [aria-pressed="true"]')?.dataset.drawTool === "eraser"`;
   async function gesture(from, to = from, modifiers = 0) {
     const [start, end] = await evaluate(cdp, `(() => {
       const matrix = document.getElementById("drawingCanvas").getScreenCTM();
@@ -5750,7 +5752,7 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
 
   await choose("eraser");
   await gesture([275, 125], [710, 125]);
-  check("one eraser sweep returns to Select", await evaluate(cdp, selectActive));
+  check("one eraser sweep keeps the Eraser active", await evaluate(cdp, eraserActive));
   const erased = await savedElements();
   equal("one eraser sweep removes both intersected shapes",
     JSON.stringify(erased), JSON.stringify(beforeErase.filter(({ type }) => type !== "ellipse" && type !== "diamond")));
@@ -5758,6 +5760,15 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   equal("one undo restores the complete eraser sweep", JSON.stringify(await savedElements()), JSON.stringify(beforeErase));
   await pressKey("Z", "KeyZ", 90, 10);
   equal("redo repeats the erase", JSON.stringify(await savedElements()), JSON.stringify(erased));
+
+  // A second sweep with the eraser still active needs no E.
+  const erasedArrow = erased.find((element) => element.type === "arrow");
+  await gesture(erasedArrow.start, erasedArrow.end);
+  check("a second eraser sweep keeps the Eraser active", await evaluate(cdp, eraserActive));
+  check("a second eraser sweep removes the shape under it",
+    !(await savedElements()).some(({ id }) => id === erasedArrow.id));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo restores the shape removed by the second sweep", JSON.stringify(await savedElements()), JSON.stringify(erased));
 
   await cdp.send("Page.reload");
   const renderedIds = `[...document.querySelectorAll("#drawingInk [data-element-id]")].map((element) => element.dataset.elementId)`;
@@ -6172,29 +6183,38 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && Boolean(document.querySelector('[data-shape-style="border"] [aria-label="None"]'));
   })()`));
   await styleButton("fill", "Amber");
-  await styleButton("border", "Blue");
   await gesture([850, 430]);
   await waitForExpression(cdp, `document.activeElement?.id === "drawingTextEditor"`, PAGE_TIMEOUT_MS);
   await cdp.send("Input.insertText", { text: "Backed label" });
   await pressKey("Enter", "Enter", 13, 2);
   const backedText = (await savedElements()).at(-1);
-  check("text saves its background and border colors", backedText.type === "text"
-    && backedText.style?.fill === "#f0c879" && backedText.style?.border === "#307bd2", JSON.stringify(backedText));
+  check("text saves its background color", backedText.type === "text"
+    && backedText.style?.fill === "#f0c879" && backedText.style?.border === undefined, JSON.stringify(backedText));
   await cdp.send("Page.reload");
   await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
-  check("a text background and border paint behind the label", await evaluate(cdp, `(() => {
+  check("a text background paints behind the label with no incidental outline", await evaluate(cdp, `(() => {
     const label = document.querySelector('[data-element-id="${backedText.id}"]');
     const background = label?.querySelector("rect");
     const text = label?.querySelector("text");
     return label?.tagName === "g" && background?.getAttribute("fill") === "#f0c879"
-      && background.getAttribute("stroke") === "#307bd2"
-      && background.getAttribute("stroke-width") === "2.5"
-      && background.getAttribute("vector-effect") === "non-scaling-stroke"
+      && background.getAttribute("stroke") === "none"
+      && getComputedStyle(background).stroke === "none"
       && Number(background.getAttribute("width")) > 0 && Number(background.getAttribute("height")) > 0
       && text?.textContent === "Backed label";
   })()`));
   await choose("select");
   await gesture([860, 440]);
+  await styleButton("border", "Blue");
+  const borderedText = (await savedElements()).find(({ id }) => id === backedText.id);
+  check("a selected label saves its border color", borderedText?.style?.border === "#307bd2");
+  check("the saved border paints around the label box", await evaluate(cdp, `(() => {
+    const label = document.querySelector('[data-element-id="${backedText.id}"]');
+    const background = label?.querySelector("rect");
+    return label?.tagName === "g" && background?.getAttribute("fill") === "#f0c879"
+      && background.getAttribute("stroke") === "#307bd2"
+      && background.getAttribute("stroke-width") === "2.5"
+      && background.getAttribute("vector-effect") === "non-scaling-stroke";
+  })()`));
   await styleButton("fill", "Transparent");
   const clearedText = (await savedElements()).find(({ id }) => id === backedText.id);
   check("Transparent removes a saved text background", clearedText?.style?.fill === undefined
@@ -6556,6 +6576,161 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     afterCut.length === beforePaste.length
       && afterCut.every(({ id }) => !beforePaste.some(original => original.id === id)),
     JSON.stringify({ expected: beforePaste.length, got: afterCut.length }));
+
+  // The canvas right-click menu covers the everyday object actions and the two
+  // Draw-specific ones: mirroring and locking.
+  async function rightClick(point) {
+    const screen = await evaluate(cdp, `(() => {
+      const [x, y] = ${JSON.stringify(point)};
+      const p = new DOMPoint(x, y).matrixTransform(document.getElementById("drawingCanvas").getScreenCTM());
+      return { x: p.x, y: p.y };
+    })()`);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "right", buttons: 2, clickCount: 1, ...screen });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "right", buttons: 0, clickCount: 1, ...screen });
+    return screen;
+  }
+  function contextAction(action) {
+    return evaluate(cdp, `document.querySelector('[data-draw-context="${action}"]').click()`);
+  }
+  const contextOpen = `!document.getElementById("drawingContextMenu").hidden`;
+
+  await choose("rectangle");
+  const menuStart = await scenePoint(0.56, 0.48);
+  const menuEnd = await scenePoint(0.68, 0.6);
+  await gesture(menuStart, menuEnd);
+  const menuShape = (await savedElements()).at(-1);
+  const menuCenter = menuShape.start.map((value, index) => Math.round((value + menuShape.end[index]) / 2));
+  await rightClick(menuCenter);
+  check("right-clicking an object selects it and opens the canvas menu", await evaluate(cdp, `(() => {
+    const labels = [...document.querySelectorAll("#drawingContextMenu [data-draw-context]")].map(button => button.textContent);
+    const enabled = [...document.querySelectorAll("#drawingContextMenu [data-draw-context]")]
+      .filter(button => button.dataset.drawContext !== "paste");
+    return ${contextOpen}
+      && Boolean(document.querySelector("#drawingSelection .drawing-selection-box"))
+      && labels.join("|") === "Copy|Paste|Cut|Duplicate|Flip Horizontal|Flip Vertical|Lock|Delete"
+      && document.querySelectorAll("#drawingContextMenu .menu-rule").length === 2
+      && enabled.every(button => !button.disabled);
+  })()`));
+  check("the canvas menu stays inside the viewport", await evaluate(cdp, `(() => {
+    const box = document.getElementById("drawingContextMenu").getBoundingClientRect();
+    return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+  })()`));
+
+  await contextAction("flip-horizontal");
+  const flippedOnce = (await savedElements()).find(({ id }) => id === menuShape.id);
+  check("Flip Horizontal saves a horizontal mirror", flippedOnce?.flip_x === true && flippedOnce?.flip_y === undefined);
+  check("the horizontal mirror paints around the shape's centre", await evaluate(cdp, `(() => {
+    const transform = document.querySelector('[data-element-id="${menuShape.id}"]')?.getAttribute("transform") ?? "";
+    return transform.includes("translate(") && transform.includes("scale(-1 1)");
+  })()`));
+  await rightClick(menuCenter);
+  await contextAction("flip-vertical");
+  const flippedTwice = (await savedElements()).find(({ id }) => id === menuShape.id);
+  check("Flip Vertical adds the other mirror", flippedTwice?.flip_x === true && flippedTwice?.flip_y === true);
+
+  await rightClick(menuCenter);
+  await contextAction("lock");
+  const lockedShape = (await savedElements()).find(({ id }) => id === menuShape.id);
+  check("Lock saves the object as locked", lockedShape?.locked === true);
+  check("a locked selection paints a dashed frame and one unlock badge", await evaluate(cdp, `(() => {
+    const box = document.querySelector("#drawingSelection .drawing-selection-box");
+    return Boolean(box?.classList.contains("is-locked"))
+      && Boolean(document.querySelector("#drawingSelection .drawing-lock-handle"))
+      && document.querySelectorAll("#drawingSelection .drawing-resize-handle").length === 0
+      && document.querySelectorAll("#drawingSelection .drawing-rotation-handle").length === 0;
+  })()`));
+  await gesture(menuCenter, [menuCenter[0] + 90, menuCenter[1] + 50]);
+  equal("dragging a locked object leaves it in place",
+    JSON.stringify((await savedElements()).find(({ id }) => id === menuShape.id)), JSON.stringify(lockedShape));
+
+  await choose("eraser");
+  await gesture(menuCenter, [menuCenter[0] + 90, menuCenter[1] + 50]);
+  check("the eraser cannot remove a locked object",
+    (await savedElements()).some(({ id, locked }) => id === menuShape.id && locked === true));
+
+  await choose("select");
+  await gesture(menuCenter);
+  const beforeLockedDelete = await savedElements();
+  await pressKey("Delete", "Delete", 46);
+  equal("Delete leaves a locked object alone",
+    JSON.stringify(await savedElements()), JSON.stringify(beforeLockedDelete));
+  await rightClick(menuCenter);
+  check("a locked selection offers Unlock and disables the edit actions", await evaluate(cdp, `(() => {
+    const lock = document.querySelector('[data-draw-context="lock"]');
+    const edits = ["cut", "duplicate", "flip-horizontal", "flip-vertical", "delete"]
+      .map(action => document.querySelector('[data-draw-context="' + action + '"]'));
+    return lock.textContent === "Unlock" && !lock.disabled
+      && edits.every(button => button.disabled)
+      && !document.querySelector('[data-draw-context="copy"]').disabled;
+  })()`));
+  await pressKey("Escape", "Escape", 27);
+  check("Escape closes the canvas menu", await evaluate(cdp, `document.getElementById("drawingContextMenu").hidden`));
+
+  const badgePoint = await evaluate(cdp, `(() => {
+    const circle = document.querySelector("#drawingSelection .drawing-lock-handle circle");
+    if (!circle) return null;
+    const point = new DOMPoint(Number(circle.getAttribute("cx")), Number(circle.getAttribute("cy")))
+      .matrixTransform(circle.getScreenCTM());
+    return { x: point.x, y: point.y };
+  })()`);
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, ...badgePoint });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...badgePoint });
+  check("clicking the lock badge unlocks the object",
+    (await savedElements()).find(({ id }) => id === menuShape.id)?.locked === undefined);
+  check("an unlocked selection offers its handles again", await evaluate(cdp, `(() => {
+    return !document.querySelector("#drawingSelection .drawing-lock-handle")
+      && Boolean(document.querySelector("#drawingSelection .drawing-rotation-handle"))
+      && document.querySelectorAll("#drawingSelection .drawing-resize-handle").length === 4;
+  })()`));
+
+  // Locking again is a saved edit that survives a reload, while the unselected
+  // object paints like any other.
+  await rightClick(menuCenter);
+  await contextAction("lock");
+  await savedElements();
+  await cdp.send("Page.reload");
+  await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
+  check("an unselected locked object paints like any other object", await evaluate(cdp, `(() => {
+    const node = document.querySelector('[data-element-id="${menuShape.id}"]');
+    return Boolean(node) && node.dataset.locked === "true"
+      && !document.querySelector("#drawingSelection .drawing-lock-handle")
+      && !document.querySelector("#drawingSelection .drawing-selection-box");
+  })()`));
+  await gesture(menuCenter);
+  check("a locked object reopens with its badge and mirrors", await evaluate(cdp, `(() => {
+    const box = document.querySelector("#drawingSelection .drawing-selection-box");
+    return Boolean(document.querySelector("#drawingSelection .drawing-lock-handle"))
+      && Boolean(box?.classList.contains("is-locked"));
+  })()`));
+  const reopenedShape = (await savedElements()).find(({ id }) => id === menuShape.id);
+  check("the locked, mirrored object keeps every flag after a reload",
+    reopenedShape?.locked === true && reopenedShape?.flip_x === true && reopenedShape?.flip_y === true);
+
+  // The menu's Copy and Paste use the clipboard payload, and a pasted copy of a
+  // locked object starts editable.
+  await evaluate(cdp, `navigator.clipboard?.writeText?.("grapho context menu").catch(() => {})`);
+  const beforeMenuPaste = (await savedElements()).length;
+  await rightClick(menuCenter);
+  await contextAction("copy");
+  await rightClick(menuCenter);
+  await contextAction("paste");
+  await waitForExpression(
+    cdp,
+    `document.querySelectorAll("#drawingInk [data-element-id]").length === ${beforeMenuPaste + 1}`,
+    PAGE_TIMEOUT_MS,
+  );
+  const menuPasteScene = await savedElements();
+  const menuPasteCopy = menuPasteScene.at(-1);
+  check("the canvas menu pastes the copied objects",
+    menuPasteScene.length === beforeMenuPaste + 1);
+  check("a pasted copy of a locked object starts unlocked",
+    menuPasteCopy?.id !== menuShape.id && menuPasteCopy?.locked === undefined
+      && menuPasteCopy?.flip_x === true && menuPasteCopy?.flip_y === true);
+  await pressKey("Delete", "Delete", 46);
+  const afterMenuDelete = await savedElements();
+  check("the pasted unlocked copy can be deleted while its locked source stays",
+    afterMenuDelete.length === beforeMenuPaste
+      && afterMenuDelete.some(({ id, locked }) => id === menuShape.id && locked === true));
 }
 
 async function checkSpaces(cdp, base, dataDir) {

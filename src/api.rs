@@ -3886,6 +3886,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawing_flags_require_version_19_and_round_trip_locked_and_flipped_objects() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let id = Uuid::new_v4();
+        let path = format!("/api/documents/{id}/drawing");
+        let previous = format!("{path}?scene=true&version=18");
+        let current = format!("{path}?scene=true&version=19");
+        let scene = json!({
+            "title": "Locked sketch", "version": 19,
+            "elements": [
+                { "id": Uuid::new_v4(), "type": "rectangle", "start": [20, 30], "end": [180, 120],
+                  "locked": true },
+                { "id": Uuid::new_v4(), "type": "pencil", "points": [[10, 10], [40, 50]],
+                  "flip_x": true, "flip_y": true }
+            ]
+        });
+        assert_eq!(
+            request(put_json(&format!("{path}?draft=true"), scene.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(json_body(request(get(&current)).await).await, scene);
+
+        // Version 18 has no flags, so it can neither open nor overwrite a scene
+        // that uses them.
+        assert_eq!(request(get(&previous)).await.status(), StatusCode::CONFLICT);
+        let mut older = scene.clone();
+        older["version"] = json!(18);
+        assert_eq!(
+            request(put_json(&path, older)).await.status(),
+            StatusCode::CONFLICT
+        );
+        let mut invalid = scene.clone();
+        invalid["elements"][0]["locked"] = json!("yes");
+        assert_eq!(
+            request(put_json(&path, invalid)).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut stale = scene.clone();
+        stale["version"] = json!(18);
+        stale["elements"] = json!([{ "id": Uuid::new_v4(), "type": "text", "at": [0, 0], "text": "Hi" }]);
+        assert_eq!(
+            request(put_json(&path, stale)).await.status(),
+            StatusCode::CONFLICT
+        );
+
+        // Flags are optional, so a version 19 scene without any is as valid as
+        // it was before, and saves over the flagged one.
+        let mut plain = scene.clone();
+        plain["elements"] = json!([{ "id": Uuid::new_v4(), "type": "text", "at": [5, 5], "text": "Plain" }]);
+        assert_eq!(
+            request(put_json(&path, plain.clone())).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(json_body(request(get(&current)).await).await, plain);
+
+        let reopened = Store::load(directory.clone()).await.unwrap();
+        let restored = reopened.get(id).await.unwrap();
+        let stored =
+            serde_json::to_value(restored.drawing_data(Some(19)).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["version"], json!(19));
+        assert_eq!(stored["elements"], plain["elements"]);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn private_routes_ask_for_a_password() {
         let (app, directory) = test_app(Some("a password long enough")).await;
 

@@ -3098,6 +3098,19 @@ html[data-theme="dark"] .toast.is-error {
   cursor: default;
 }
 
+/* The right-click menu is placed at the pointer, in the viewport's frame. */
+.drawing-context-menu {
+  position: fixed;
+  z-index: 40;
+}
+
+.drawing-context-menu .menu-item:disabled {
+  background: var(--surface-raised);
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: default;
+}
+
 @media (max-width: 850px) {
   .drawing-page .drawing-header {
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -3335,6 +3348,41 @@ html[data-theme="dark"] .toast.is-error {
 .drawing-canvas.is-panning .drawing-midpoint-handle,
 .drawing-canvas.is-panning .drawing-rotation-handle {
   cursor: grabbing;
+}
+
+/* A locked object's selection keeps the frame but not the drag handles; the
+   dashes and the one badge are what says it cannot be changed. */
+.drawing-selection-box.is-locked {
+  stroke: var(--faint);
+  stroke-dasharray: 4 4;
+}
+
+.drawing-lock-handle {
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.drawing-lock-handle circle {
+  fill: var(--paper);
+  stroke: var(--accent);
+  stroke-width: 1.25px;
+  vector-effect: non-scaling-stroke;
+}
+
+.drawing-lock-shackle {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6px;
+  vector-effect: non-scaling-stroke;
+}
+
+.drawing-lock-body {
+  fill: var(--accent);
+  stroke: none;
+}
+
+.drawing-canvas[data-tool="select"] .drawing-ink > [data-locked] {
+  cursor: default;
 }
 
 .drawing-text-editor {

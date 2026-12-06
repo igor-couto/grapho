@@ -6,7 +6,7 @@ import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 
 const DEFAULT_TITLE = "Untitled drawing";
 const DEFAULT_BACKGROUND = { pattern: "dots", color: null, patternColor: null };
-const SCENE_VERSION = 18;
+const SCENE_VERSION = 19;
 const MAX_DRAWING_REQUEST = 24 * 1024 * 1024; // Match the API body limit.
 const HISTORY_LIMIT = 100;
 const library = document.getElementById("drawingLibraryLink");
@@ -26,6 +26,8 @@ const imageError = document.getElementById("drawingImageError");
 const moreButton = document.getElementById("drawingMore");
 const moreMenu = document.getElementById("drawingMoreMenu");
 const actionButtons = [...moreMenu.querySelectorAll("[data-draw-action]")];
+const contextMenu = document.getElementById("drawingContextMenu");
+const contextButtons = [...contextMenu.querySelectorAll("[data-draw-context]")];
 const backgroundDialog = document.getElementById("drawingBackgroundDialog");
 const backgroundForm = backgroundDialog.querySelector("form");
 const backgroundOptions = backgroundForm.elements.namedItem("background");
@@ -60,6 +62,11 @@ let savePromise = null;
 let imageImport = null;
 let pastedPayload = null;
 let pasteCount = 0;
+// The last drawing payload this page wrote to the clipboard. The system
+// clipboard is the real source for a paste, but reading it needs permission
+// and a secure origin, so the menu can fall back to what the page just copied.
+let lastClipboardPayload = null;
+let contextOpener = null;
 let saveTimer;
 
 const tools = createDrawingTools({
@@ -140,16 +147,17 @@ document.addEventListener("copy", event => {
 document.addEventListener("cut", event => {
   if (!acceptsDrawingCommand(event) || !event.clipboardData) return;
   // A cut deletes the objects, so it only goes ahead when the payload a paste
-  // reads back rebuilds every one of them.
-  if (!writeDrawingSelection(event.clipboardData, true)) return;
+  // reads back rebuilds every one of them. Locked objects are left out: they
+  // stay in the scene and in the selection, never on the clipboard.
+  const elements = tools.selectedElements().filter(element => !element.locked);
+  if (!writeDrawingSelection(event.clipboardData, true, elements)) return;
   event.preventDefault();
   tools.removeSelection();
 });
 
-function writeDrawingSelection(clipboard, requireRoundTrip = false) {
+function writeDrawingSelection(clipboard, requireRoundTrip = false, selected = tools.selectedElements()) {
   // A DOM text selection, such as in the title field, keeps the browser's copy.
   if (document.getSelection()?.isCollapsed === false) return false;
-  const selected = tools.selectedElements();
   if (!selected.length) return false;
   const payload = encodeDrawingClipboard(selected);
   if (!payload) return false;
@@ -172,7 +180,9 @@ function writeDrawingSelection(clipboard, requireRoundTrip = false) {
     image.alt = selected[0].alt;
     clipboard.setData("text/html", image.outerHTML);
   }
-  // A new copy starts a new paste run.
+  // A new copy starts a new paste run, and the menu can paste it back even when
+  // the browser will not let the page read the system clipboard.
+  lastClipboardPayload = payload;
   pastedPayload = null;
   pasteCount = 0;
   return true;
@@ -180,19 +190,8 @@ function writeDrawingSelection(clipboard, requireRoundTrip = false) {
 
 document.addEventListener("paste", event => {
   if (!acceptsDrawingCommand(event) || !event.clipboardData || imageImport) return;
-  const payload = event.clipboardData.getData(DRAWING_CLIPBOARD_TYPE);
-  const elements = decodeDrawingClipboard(payload, MAX_DRAWING_REQUEST);
-  if (elements) {
+  if (pasteDrawingPayload(event.clipboardData.getData(DRAWING_CLIPBOARD_TYPE))) {
     event.preventDefault();
-    // Pasting the same selection again steps down and right instead of putting
-    // every copy on the same spot.
-    if (payload === pastedPayload) pasteCount += 1;
-    else {
-      pastedPayload = payload;
-      pasteCount = 1;
-    }
-    activateTool("select");
-    tools.pasteElements(elements, 16 * pasteCount);
     return;
   }
   const image = prepareClipboardImage(event.clipboardData, MAX_DRAWING_REQUEST);
@@ -200,6 +199,22 @@ document.addEventListener("paste", event => {
   event.preventDefault();
   importPreparedImage(image);
 });
+
+function pasteDrawingPayload(payload) {
+  const elements = decodeDrawingClipboard(payload, MAX_DRAWING_REQUEST);
+  if (!elements) return false;
+  // Pasting the same selection again steps down and right instead of putting
+  // every copy on the same spot.
+  if (payload === pastedPayload) pasteCount += 1;
+  else {
+    pastedPayload = payload;
+    pasteCount = 1;
+  }
+  lastClipboardPayload = payload;
+  activateTool("select");
+  tools.pasteElements(elements, 16 * pasteCount);
+  return true;
+}
 
 function importImage(file, placement) {
   if (!file || !loaded || imageImport) return;
@@ -240,6 +255,7 @@ function activateTool(name) {
   if (!loaded) return;
   tools.setTool(name);
   closeMenu();
+  closeContextMenu();
 }
 
 function runAction(action) {
@@ -265,6 +281,7 @@ function closeMenu() {
 }
 
 function openMenu() {
+  closeContextMenu();
   moreMenu.hidden = false;
   moreButton.setAttribute("aria-expanded", "true");
   actionButtons.find(button => !button.disabled)?.focus();
@@ -301,6 +318,7 @@ backgroundForm.addEventListener("submit", () => {
 });
 document.addEventListener("pointerdown", event => {
   if (!moreMenu.contains(event.target) && !moreButton.contains(event.target)) closeMenu();
+  if (!contextMenu.contains(event.target)) closeContextMenu();
 });
 toolbar.addEventListener("focusout", event => {
   if (!toolbar.contains(event.relatedTarget)) closeMenu();
@@ -339,13 +357,179 @@ toolbar.addEventListener("keydown", event => {
   buttons[next].focus();
 });
 
+// The canvas context menu: the everyday object actions in one place, plus the
+// two that only Draw has (mirroring and locking). A right click selects the
+// object under the pointer first, the way the editor's picture menu does.
+function canReadClipboard() {
+  return Boolean(navigator.clipboard?.read);
+}
+
+function updateContextMenu() {
+  const selected = tools.selectedElements();
+  const unlocked = selected.filter(element => !element.locked);
+  const allLocked = selected.length > 0 && unlocked.length === 0;
+  for (const button of contextButtons) {
+    const action = button.dataset.drawContext;
+    if (action === "lock") {
+      button.textContent = allLocked ? "Unlock" : "Lock";
+      button.disabled = !selected.length;
+    } else if (action === "paste") {
+      button.disabled = !lastClipboardPayload && !canReadClipboard();
+    } else if (action === "copy") {
+      button.disabled = !selected.length;
+    } else {
+      // Cut, duplicate, flip, and delete change the objects or the scene, and
+      // never touch a locked object.
+      button.disabled = !unlocked.length;
+    }
+  }
+}
+
+function openContextMenu(x, y) {
+  closeMenu();
+  contextOpener = document.activeElement;
+  contextMenu.hidden = false;
+  updateContextMenu();
+  const margin = 8;
+  const { width, height } = contextMenu.getBoundingClientRect();
+  const below = y + height + margin <= innerHeight || y - height - margin < margin;
+  const left = Math.max(margin, Math.min(x, innerWidth - width - margin));
+  const top = below
+    ? Math.min(y, innerHeight - height - margin)
+    : Math.max(margin, y - height - 4);
+  contextMenu.dataset.side = below ? "below" : "above";
+  contextMenu.style.left = Math.round(left) + "px";
+  contextMenu.style.top = Math.round(Math.max(margin, top)) + "px";
+  const first = contextButtons.find(button => !button.disabled);
+  // With nothing available the menu itself takes focus, so Escape can close it.
+  (first ?? contextMenu).focus({ preventScroll: true });
+}
+
+function closeContextMenu(restoreFocus = false) {
+  if (contextMenu.hidden) return;
+  contextMenu.hidden = true;
+  const opener = contextOpener;
+  contextOpener = null;
+  if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
+}
+
+function performClipboardCommand(command) {
+  // The page's own copy and cut handlers run against this synthetic event, so
+  // the payload is built in one place. The system clipboard is written beside
+  // it because a synthetic event cannot reach the operating system.
+  const clipboardData = new DataTransfer();
+  const event = new ClipboardEvent(command, { clipboardData, bubbles: true, cancelable: true });
+  document.dispatchEvent(event);
+  if (!event.defaultPrevented) return false;
+  writeSystemClipboard(clipboardData);
+  return true;
+}
+
+async function writeSystemClipboard(clipboardData) {
+  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") return;
+  const items = {};
+  for (const type of clipboardData.types) items[type] = new Blob([clipboardData.getData(type)], { type });
+  try {
+    await navigator.clipboard.write([new ClipboardItem(items)]);
+  } catch {
+    // Some browsers refuse a private clipboard type. The standard flavours are
+    // still worth writing, so the copy at least leaves Draw.
+    const standard = {};
+    for (const [type, blob] of Object.entries(items)) {
+      if (type !== DRAWING_CLIPBOARD_TYPE) standard[type] = blob;
+    }
+    if (!Object.keys(standard).length) return;
+    try {
+      await navigator.clipboard.write([new ClipboardItem(standard)]);
+    } catch {
+      // The menu's paste still has the payload this page keeps in memory.
+    }
+  }
+}
+
+async function pasteFromMenu() {
+  let payload = null;
+  try {
+    if (canReadClipboard()) {
+      for (const item of await navigator.clipboard.read()) {
+        if (!item.types.includes(DRAWING_CLIPBOARD_TYPE)) continue;
+        payload = await (await item.getType(DRAWING_CLIPBOARD_TYPE)).text();
+        break;
+      }
+    }
+  } catch {
+    // Reading the clipboard can need a permission the page does not have.
+  }
+  if (payload && pasteDrawingPayload(payload)) return true;
+  return lastClipboardPayload ? pasteDrawingPayload(lastClipboardPayload) : false;
+}
+
+function runContextAction(action) {
+  if (action === "copy" || action === "cut") {
+    performClipboardCommand(action);
+  } else if (action === "paste") {
+    pasteFromMenu();
+  } else if (action === "duplicate") {
+    tools.duplicateSelection();
+  } else if (action === "flip-horizontal") {
+    tools.flipSelection("horizontal");
+  } else if (action === "flip-vertical") {
+    tools.flipSelection("vertical");
+  } else if (action === "lock") {
+    tools.setLocked(tools.selectedElements().some(element => !element.locked));
+  } else if (action === "delete") {
+    tools.removeSelection();
+  }
+}
+
+canvas.addEventListener("contextmenu", event => {
+  event.preventDefault();
+  if (!loaded) return;
+  activateTool("select");
+  tools.selectAt(event);
+  openContextMenu(event.clientX, event.clientY);
+});
+
+for (const button of contextButtons) {
+  button.addEventListener("click", () => {
+    const action = button.dataset.drawContext;
+    closeContextMenu();
+    runContextAction(action);
+  });
+}
+
+contextMenu.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeContextMenu(true);
+    return;
+  }
+  const buttons = contextButtons.filter(button => !button.disabled);
+  const index = buttons.indexOf(event.target);
+  if (index < 0) return;
+  let next;
+  if (event.key === "ArrowUp") next = (index + buttons.length - 1) % buttons.length;
+  else if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = buttons.length - 1;
+  else return;
+  event.preventDefault();
+  buttons[next].focus();
+});
+
+contextMenu.addEventListener("focusout", event => {
+  if (!contextMenu.contains(event.relatedTarget)) closeContextMenu();
+});
+canvas.addEventListener("wheel", () => closeContextMenu(), { passive: true });
+window.addEventListener("resize", () => closeContextMenu());
+
 function acceptsDrawingCommand(event) {
   return loaded && !event.defaultPrevented
     && !event.target.closest?.("input, textarea, select, [contenteditable=true]") && !document.querySelector("dialog[open]");
 }
 
 document.addEventListener("keydown", (event) => {
-  if (!acceptsDrawingCommand(event) || event.isComposing || event.altKey || !moreMenu.hidden) return;
+  if (!acceptsDrawingCommand(event) || event.isComposing || event.altKey || !moreMenu.hidden || !contextMenu.hidden) return;
   const key = event.key.toLowerCase();
   if (event.ctrlKey || event.metaKey) {
     if (key === "z" || (key === "y" && !event.shiftKey)) {
@@ -496,11 +680,12 @@ function updateControls() {
     setToolbarTabStop(toolButtons.find(button => button.getAttribute("aria-pressed") === "true"));
   }
   for (const button of toolButtons) button.disabled = !loaded;
+  const unlocked = tools.selectedElements().filter(element => !element.locked);
   for (const button of actionButtons) {
     const action = button.dataset.drawAction;
     button.disabled = !loaded || (action === "select-all"
       ? !elements.length
-      : action !== "background" && !tools.hasSelection());
+      : action !== "background" && !unlocked.length);
   }
 }
 

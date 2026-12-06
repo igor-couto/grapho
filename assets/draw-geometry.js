@@ -69,14 +69,65 @@ export function elementCenter(element) {
   return centerOf(elementBounds(element));
 }
 
+// A mirror flip is stored as a flag, not written into the coordinates: the
+// element keeps its geometry and is reflected around its own bounds centre
+// wherever it is painted, picked, moved, or resized.
+function flipLocalPoint(element, [x, y], center = elementCenter(element)) {
+  return [
+    element.flip_x ? 2 * center[0] - x : x,
+    element.flip_y ? 2 * center[1] - y : y,
+  ];
+}
+
+function flipRelativeVector(element, [x, y]) {
+  return [element.flip_x ? -x : x, element.flip_y ? -y : y];
+}
+
+function rotateVector([x, y], angle) {
+  if (!angle) return [x, y];
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return [x * cos - y * sin, x * sin + y * cos];
+}
+
+// The world-space direction of a vector written in the element's own frame.
+function elementWorldVector(element, [x, y]) {
+  return rotateVector(flipRelativeVector(element, [x, y]), elementAngle(element));
+}
+
 export function elementWorldPoint(element, point) {
-  const angle = elementAngle(element);
-  return angle ? rotatePoint(point, elementCenter(element), angle) : point;
+  const center = elementCenter(element);
+  const offset = elementWorldVector(element, [point[0] - center[0], point[1] - center[1]]);
+  return [center[0] + offset[0], center[1] + offset[1]];
 }
 
 export function elementLocalPoint(element, point) {
+  const center = elementCenter(element);
   const angle = elementAngle(element);
-  return angle ? rotatePoint(point, elementCenter(element), -angle) : point;
+  return flipLocalPoint(element, rotatePoint(point, center, -angle), center);
+}
+
+// The SVG transform that paints an element: its stored rotation around the
+// bounds centre, and a mirror of that frame when the element carries a flip.
+export function elementTransform(element) {
+  const center = elementCenter(element);
+  const steps = [];
+  const angle = elementAngle(element);
+  if (angle) steps.push(`rotate(${angle * 180 / Math.PI} ${center[0]} ${center[1]})`);
+  if (element.flip_x || element.flip_y) {
+    steps.push(`translate(${element.flip_x ? 2 * center[0] : 0} ${element.flip_y ? 2 * center[1] : 0})`);
+    steps.push(`scale(${element.flip_x ? -1 : 1} ${element.flip_y ? -1 : 1})`);
+  }
+  return steps.join(" ");
+}
+
+// A mirror flip is a display property, so flipping twice returns the element
+// to exactly the fields it had before.
+export function flipElement(element, axis) {
+  const key = axis === "vertical" ? "flip_y" : "flip_x";
+  const next = { ...element };
+  if (element[key]) delete next[key];
+  else next[key] = true;
+  return next;
 }
 
 export function elementWorldBounds(element) {
@@ -338,9 +389,10 @@ function renderText(element) {
     node.append(span);
   });
   if (!fill && !border) return node;
-  const box = { x, y, width, height, fill: fill ?? "none" };
+  // The ink group paints with an inherited stroke, so an undecorated box has
+  // to say "none" explicitly instead of inheriting an ink outline.
+  const box = { x, y, width, height, fill: fill ?? "none", stroke: border ?? "none" };
   if (border) {
-    box.stroke = border;
     box["stroke-width"] = strokeWidth(style);
     // The outline keeps the same screen weight as a shape's stroke at any zoom.
     box["vector-effect"] = "non-scaling-stroke";
@@ -482,6 +534,8 @@ export function renderElement(element, unitsPerPixel = 1) {
   }
   node.dataset.elementId = element.id;
   node.dataset.type = element.type;
+  // The select cursor reads this to leave a locked object's cursor alone.
+  if (element.locked) node.dataset.locked = "true";
   if (element.type !== "text") node.setAttribute("vector-effect", "non-scaling-stroke");
   if (element.style && element.type !== "text") {
     const { stroke, fill, pattern, opacity, pressure } = element.style;
@@ -493,11 +547,8 @@ export function renderElement(element, unitsPerPixel = 1) {
     if (pattern === "dotted") node.setAttribute("stroke-dasharray", `0 ${size * 2.5}`);
     if (opacity !== undefined) node.setAttribute("opacity", opacity / 100);
   }
-  const angle = elementAngle(element);
-  if (angle) {
-    const [centerX, centerY] = elementCenter(element);
-    node.setAttribute("transform", `rotate(${angle * 180 / Math.PI} ${centerX} ${centerY})`);
-  }
+  const transform = elementTransform(element);
+  if (transform) node.setAttribute("transform", transform);
   return node;
 }
 
@@ -609,10 +660,14 @@ function insidePolygon([x, y], points) {
 
 export function hitsSegment(element, from, to, tolerance = 6) {
   const angle = elementAngle(element);
-  if (angle) {
+  if (angle || element.flip_x || element.flip_y) {
     const center = elementCenter(element);
-    from = rotatePoint(from, center, -angle);
-    to = rotatePoint(to, center, -angle);
+    // Undo the painted rotation, then the mirror, to test in the element's
+    // own frame.
+    const local = point => flipLocalPoint(element,
+      angle ? rotatePoint(point, center, -angle) : point, center);
+    from = local(from);
+    to = local(to);
   }
   const arrow = element.type === "arrow" ? arrowPaths(element) : null;
   const line = element.type === "line" ? lineOutline(element) : null;
@@ -805,17 +860,19 @@ export function resizeRotatedElement(element, handle, target, view = SQUARE_VIEW
   if (!angle || !OPPOSITE_HANDLE[handle]) return resizeElement(element, handle, target, view);
   const box = elementBounds(element);
   const center = centerOf(box);
-  const resized = resizeElement(element, handle, rotatePoint(target, center, -angle), view);
+  const resized = resizeElement(element, handle, elementLocalPoint(element, target), view);
   if (resized === element) return resized;
   // Resizing keeps the opposite corner at the same coordinates, even when the
   // dragged handle crosses it, so that point stays the page anchor.
   const fixedLocal = cornerFor(OPPOSITE_HANDLE[handle], box);
-  const fixedWorld = rotatePoint(fixedLocal, center, angle);
+  const fixedWorld = elementWorldPoint(element, fixedLocal);
   const nextBox = elementBounds(resized);
   const nextCenter = centerOf(nextBox);
-  const offset = rotatePoint([fixedLocal[0] - nextCenter[0], fixedLocal[1] - nextCenter[1]], [0, 0], angle);
-  let dx = Math.round(fixedWorld[0] - offset[0] - nextCenter[0]);
-  let dy = Math.round(fixedWorld[1] - offset[1] - nextCenter[1]);
+  const [offsetX, offsetY] = elementWorldVector(
+    element, [fixedLocal[0] - nextCenter[0], fixedLocal[1] - nextCenter[1]],
+  );
+  let dx = Math.round(fixedWorld[0] - offsetX - nextCenter[0]);
+  let dy = Math.round(fixedWorld[1] - offsetY - nextCenter[1]);
   const limit = DRAWING_COORDINATE_LIMIT;
   dx = clamp(dx, -limit - nextBox.left, limit - nextBox.right);
   dy = clamp(dy, -limit - nextBox.top, limit - nextBox.bottom);

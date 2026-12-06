@@ -119,7 +119,10 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
 
   function targets(key) {
     const editingText = getEditingText();
-    return (editingText ? [editingText] : selectedElements()).filter(item => supportsStyle(item.type, key));
+    // Locked objects keep the style they were given when they were locked:
+    // selection covers them so they can be unlocked, but the panel stays off.
+    return (editingText ? [editingText] : selectedElements().filter(item => !item.locked))
+      .filter(item => supportsStyle(item.type, key));
   }
 
   function currentValue(key, selected) {

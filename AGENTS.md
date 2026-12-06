@@ -299,8 +299,9 @@ Version 16 adds an optional background color for text labels, painted behind the
 label's writing. Version 17 adds an optional bend point for arrows and lines: a
 shaft that curves through that middle point, stored beside its endpoints.
 Version 18 adds an optional border color for text labels, drawn around the
-label's background box. The drawing page requests
-`?scene=true&version=18` and fits the saved scene on opening. Middle-button
+label's background box. Version 19 adds a lock flag and optional horizontal and
+vertical mirror flags, stored on every object. The drawing page requests
+`?scene=true&version=19` and fits the saved scene on opening. Middle-button
 dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client
@@ -315,16 +316,19 @@ palette's height free at the top, so a reopened drawing is not hidden behind
 it; `floatingToolbarInset` in `assets/draw-tools.js` measures that gap.
 Older fenced Markdown drawings convert on their next successful drawing save.
 Draw controls creation in the picker, and existing drawings can always open
-and save. `assets/draw-geometry.js` renders and hit-tests the shapes.
-`assets/draw-style.js` handles the shape panel. Style and layer changes use
-the same history as drawing gestures, and layer order follows the scene array.
+and save. `assets/draw-geometry.js` renders and hit-tests the shapes. The ink
+group paints with an inherited stroke, so a renderer that adds a box-shaped node
+sets its own stroke; a text label with no border paints `none` instead of
+letting the ink outline show. `assets/draw-style.js` handles the shape panel.
+Style and layer changes use the same history as drawing gestures, and layer
+order follows the scene array.
 `assets/draw-tools.js` previews pointer gestures and commits each finished
 edit once. Unfinished click-to-draw lines stay in the preview until the user
 finishes or closes the path. Every tool hands the canvas back to Select when
-its gesture finishes: a finished shape, eraser sweep, or label does, and so
-does a finished line, so the writer does not have to press V after each use.
-The pencil is the exception: it stays active after a stroke so the next one
-needs no P. `assets/draw.js` owns history and serialized autosave.
+its gesture finishes: a finished shape or label does, and so does a finished
+line, so the writer does not have to press V after each use. The pencil and
+the eraser stay active after a stroke or sweep, so the next one needs no P or
+E. `assets/draw.js` owns history and serialized autosave.
 Selecting one text, shape, pencil stroke, or image paints a small rotation
 handle above its frame; dragging it turns the element around its bounds centre,
 Shift snaps to 15-degree steps, and resizing a turned element keeps the opposite
@@ -357,8 +361,26 @@ enforces; it adds no per-element caps of its own, because the drawing request's
 byte limit already bounds the payload and a selection the store accepts has to
 paste back unchanged. A cut removes the objects only after the payload it wrote
 decodes back to the whole selection; otherwise it leaves the scene and the
-clipboard alone. Copy also writes the labels as plain text and a single
+clipboard alone. Locked objects are never cut, and a pasted or duplicated copy
+starts unlocked. Copy also writes the labels as plain text and a single
 picture as an embedded `<img>`, so a copy still works outside Draw.
+
+Right-clicking the canvas opens a menu with Copy, Paste, Cut, Duplicate, Flip
+Horizontal, Flip Vertical, Lock (or Unlock), and Delete. It selects the object
+under the pointer the way the editor's picture menu does, and an empty-canvas
+click leaves the selection alone. Copy and Cut go through the same payload the
+keyboard uses; the system clipboard is written beside it where the browser
+allows that, and Paste reads the private type from the system clipboard first
+and falls back to the last payload this page copied when it may not.
+A flip is a stored flag, never rewritten coordinates: `assets/draw-geometry.js`
+mirrors the rendered node, picking, the selection frame, the drag targets, and
+the resize math around the element's own bounds centre, so flipping twice
+returns the object to exactly the fields it had before. A selected locked object
+paints a dashed frame and one lock badge instead of the resize and rotation
+handles, and clicking the badge unlocks it. Locking protects an object from the
+move, resize, rotate, bend, erase, cut, delete, flip, and style paths while
+still letting it be selected, copied, and duplicated; the style panel ignores
+locked objects, and their cursor does not claim they can be dragged.
 
 The home page shows documents as rows or as grid cards. A grid card leads with a
 miniature of the document's beginning. The miniature is not an image and is not

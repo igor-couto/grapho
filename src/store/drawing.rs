@@ -26,7 +26,8 @@ const TEXT_SCALE_VERSION: u32 = 15;
 const TEXT_BACKGROUND_VERSION: u32 = 16;
 const LINE_BEND_VERSION: u32 = 17;
 const TEXT_BORDER_VERSION: u32 = 18;
-const SCENE_VERSION: u32 = TEXT_BORDER_VERSION;
+const ELEMENT_FLAGS_VERSION: u32 = 19;
+const SCENE_VERSION: u32 = ELEMENT_FLAGS_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
@@ -84,6 +85,9 @@ impl DrawingBody {
                             style: None,
                             pressures: Vec::new(),
                             angle: None,
+                            locked: false,
+                            flip_x: false,
+                            flip_y: false,
                         }
                     })
                     .collect();
@@ -150,6 +154,12 @@ enum DrawingElement {
         pressures: Vec<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        locked: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_x: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_y: bool,
     },
     Rectangle(Endpoints),
     Diamond(Endpoints),
@@ -166,6 +176,12 @@ enum DrawingElement {
         scale: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        locked: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_x: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_y: bool,
     },
     Image {
         id: Uuid,
@@ -182,6 +198,12 @@ enum DrawingElement {
         crop: Option<ImageCrop>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        locked: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_x: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_y: bool,
     },
 }
 
@@ -237,6 +259,12 @@ struct Endpoints {
     bend: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flip_x: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flip_y: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -363,6 +391,12 @@ fn is_valid_angle(angle: Option<f64>, version: u32) -> bool {
     })
 }
 
+/// A locked object and its mirrors are flags beside the geometry. Older scene
+/// versions cannot carry any of them, so one being set is a reason to refuse.
+fn is_valid_element_flags(locked: bool, flip_x: bool, flip_y: bool, version: u32) -> bool {
+    version >= ELEMENT_FLAGS_VERSION || !(locked || flip_x || flip_y)
+}
+
 /// A text label's font preset is multiplied by its scale, so the rectangle the
 /// editor draws around it grows with the text. The editor omits a scale of one.
 fn is_valid_text_scale(scale: Option<f64>, version: u32) -> bool {
@@ -486,6 +520,9 @@ impl DrawingScene {
                     style,
                     pressures,
                     angle,
+                    locked,
+                    flip_x,
+                    flip_y,
                 } => (
                     id,
                     !points.is_empty()
@@ -494,6 +531,7 @@ impl DrawingScene {
                             || (version >= PENCIL_STYLE_VERSION
                                 && pressures.len() == points.len()))
                         && is_valid_angle(*angle, version)
+                        && is_valid_element_flags(*locked, *flip_x, *flip_y, version)
                         && style
                             .as_ref()
                             .is_none_or(|style| style.is_valid_for(element, version)),
@@ -514,6 +552,7 @@ impl DrawingScene {
                                 && shape.vertices.iter().copied().all(on_canvas)))
                         && is_valid_bend(element, shape, version)
                         && is_valid_angle(shape.angle, version)
+                        && is_valid_element_flags(shape.locked, shape.flip_x, shape.flip_y, version)
                         && (shape.angle.is_none() || is_rotating_shape(element))
                         && shape
                             .style
@@ -527,6 +566,9 @@ impl DrawingScene {
                     style,
                     scale,
                     angle,
+                    locked,
+                    flip_x,
+                    flip_y,
                 } => (
                     id,
                     version >= SQUARE_SCENE_VERSION
@@ -534,6 +576,7 @@ impl DrawingScene {
                         && !text.is_empty()
                         && is_valid_angle(*angle, version)
                         && is_valid_text_scale(*scale, version)
+                        && is_valid_element_flags(*locked, *flip_x, *flip_y, version)
                         && style.as_ref().is_none_or(|style| {
                             version >= TEXT_STYLE_VERSION
                                 && style.stroke.as_deref().is_none_or(is_hex_color)
@@ -556,6 +599,9 @@ impl DrawingScene {
                     link,
                     crop,
                     angle,
+                    locked,
+                    flip_x,
+                    flip_y,
                 } => (
                     id,
                     version >= IMAGE_VERSION
@@ -565,6 +611,7 @@ impl DrawingScene {
                         && start[1] < end[1]
                         && alt.chars().count() <= 160
                         && is_valid_angle(*angle, version)
+                        && is_valid_element_flags(*locked, *flip_x, *flip_y, version)
                         && style.as_ref().is_none_or(|style| {
                             version >= IMAGE_OPTIONS_VERSION
                                 && style.opacity.is_none_or(|opacity| opacity <= 100)
@@ -666,6 +713,9 @@ impl DrawingData {
                             style: None,
                             pressures: Vec::new(),
                             angle: None,
+                            locked: false,
+                            flip_x: false,
+                            flip_y: false,
                         }
                     })
                     .collect();
@@ -678,5 +728,62 @@ impl DrawingData {
                 })
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn scene(version: u32, elements: serde_json::Value) -> DrawingScene {
+        serde_json::from_value(json!({ "version": version, "elements": elements })).unwrap()
+    }
+
+    #[test]
+    fn lock_and_mirror_flags_require_version_19() {
+        let id = Uuid::new_v4();
+        let flagged = json!([{
+            "id": id, "type": "rectangle", "start": [10, 10], "end": [80, 60],
+            "locked": true, "flip_x": true, "flip_y": true
+        }]);
+        assert!(scene(SCENE_VERSION, flagged.clone()).is_valid());
+        // A scene from before version 19 has no way to say any of that.
+        assert!(!scene(18, flagged).is_valid());
+
+        // A false flag is not data, so an older client can still read the scene.
+        let plain = scene(19, json!([{
+            "id": id, "type": "rectangle", "start": [10, 10], "end": [80, 60],
+            "locked": false, "flip_x": false, "flip_y": false
+        }]));
+        assert!(plain.is_valid_for(18));
+        assert_eq!(serde_json::to_value(&plain).unwrap()["version"], json!(19));
+        let stored = serde_json::to_value(&plain).unwrap();
+        for flag in ["locked", "flip_x", "flip_y"] {
+            assert!(stored["elements"][0].get(flag).is_none(), "{flag} is serialized away");
+        }
+    }
+
+    #[test]
+    fn every_element_type_keeps_its_flags_through_a_round_trip() {
+        let elements = json!([
+            { "id": Uuid::new_v4(), "type": "pencil", "points": [[0, 0], [5, 5]],
+              "locked": true, "flip_x": true },
+            { "id": Uuid::new_v4(), "type": "diamond", "start": [10, 10], "end": [50, 50],
+              "flip_y": true },
+            { "id": Uuid::new_v4(), "type": "arrow", "start": [0, 0], "end": [40, 0] },
+            { "id": Uuid::new_v4(), "type": "text", "at": [5, 6], "text": "Hi",
+              "flip_x": true, "flip_y": true },
+            { "id": Uuid::new_v4(), "type": "image", "start": [0, 0], "end": [20, 10],
+              "src": "data:image/png;base64,AA==", "locked": true },
+        ]);
+        let parsed = scene(SCENE_VERSION, elements.clone());
+        assert!(parsed.is_valid());
+        let value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(value["elements"], elements);
+        let round_trip: DrawingScene = serde_json::from_value(value).unwrap();
+        assert!(round_trip.is_valid());
+        assert_eq!(round_trip.version, SCENE_VERSION);
     }
 }

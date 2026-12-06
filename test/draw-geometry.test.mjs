@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DRAWING_COORDINATE_LIMIT, drawingTextLayout, elementAngle, elementBounds, elementCenter,
-  elementLocalPoint, elementMidpoint, elementWithAngle, elementWorldBounds, elementWorldPoint, hitsSegment,
-  hitTest, isCornerHandle, moveElement, normalizeAngle, renderElement, resizeCentered, resizeElement,
-  resizeRotatedElement, rotatePoint, selectionHandles, simulatedPencilPressure,
+  elementLocalPoint, elementMidpoint, elementTransform, elementWithAngle, elementWorldBounds, elementWorldPoint,
+  flipElement, hitsSegment, hitTest, isCornerHandle, moveElement, normalizeAngle, renderElement,
+  resizeCentered, resizeElement, resizeRotatedElement, rotatePoint, selectionHandles, simulatedPencilPressure,
 } from "../assets/draw-geometry.js";
 
 // The geometry module measures text with a canvas, which Node does not have.
@@ -344,6 +344,12 @@ test("a text background and border follow the label's own layout box", () => {
   assert.equal(writing.textContent, "Hello");
   assert.equal(writing.getAttribute("opacity"), null);
 
+  // A background alone must not inherit the ink group's stroke: its box has
+  // an explicit "none" instead of a border.
+  const filled = renderElement({ ...label, style: { fill: "#f0c879" } });
+  assert.equal(filled.children[0].getAttribute("stroke"), "none");
+  assert.equal(filled.children[0].getAttribute("fill"), "#f0c879");
+
   // A border on its own still paints an outlined box behind the writing.
   const outlined = renderElement({ ...label, style: { border: "#d94b58" } });
   const [outline] = outlined.children;
@@ -445,5 +451,71 @@ test("Alt resizing scales every corner-resizable object around its centre", () =
   for (const [x, y] of huge.points) {
     assert.ok(Math.abs(x) <= DRAWING_COORDINATE_LIMIT && Math.abs(y) <= DRAWING_COORDINATE_LIMIT, `${x}, ${y}`);
   }
+});
+
+test("a mirror flip paints, picks, and converts points in the element's own frame", () => {
+  const label = { type: "text", at: [100, 100], text: "Hello" };
+  assert.equal(elementTransform(label), "");
+  const mirrored = flipElement(label, "horizontal");
+  assert.deepEqual(mirrored, { ...label, flip_x: true });
+  // A second flip removes the flag instead of stacking mirrors.
+  assert.deepEqual(flipElement(mirrored, "horizontal"), label);
+  assert.deepEqual(flipElement(mirrored, "vertical"), { ...label, flip_x: true, flip_y: true });
+  assert.equal(elementTransform(mirrored), "translate(260 0) scale(-1 1)");
+  assert.equal(
+    elementTransform(Object.assign(elementWithAngle(label, 1), { flip_y: true })),
+    `rotate(${1 * 180 / Math.PI} 130 115) translate(0 230) scale(1 -1)`,
+  );
+  // The label's own left edge is the page's right edge once it is mirrored.
+  assert.deepEqual(elementWorldPoint(mirrored, [100, 100]), [160, 100]);
+  assert.deepEqual(elementLocalPoint(mirrored, [160, 100]), [100, 100]);
+  assert.deepEqual(elementWorldBounds(mirrored), elementBounds(label));
+
+  // A triangle's filled area moves to the other side of its bounds centre.
+  const triangle = {
+    type: "line", start: [100, 100], vertices: [[200, 100]], end: [100, 200], closed: true,
+    style: { fill: "#f0c879" },
+  };
+  const flipped = flipElement(triangle, "horizontal");
+  assert.equal(hitTest(triangle, [120, 120], 0), true);
+  assert.equal(hitTest(flipped, [115, 185], 0), false);
+  assert.equal(hitTest(flipped, [185, 115], 0), true);
+  assert.deepEqual(elementBounds(flipped), elementBounds(triangle));
+
+  // A drag moves the painted object, not its stored frame, in both directions.
+  const moved = moveElement(flipped, 40, 10);
+  assert.deepEqual(moved.start, [140, 110]);
+  assert.equal(hitTest(moved, [225, 125], 0), true);
+
+  const rendered = renderElement({ ...flipped, id: "mirror" });
+  assert.equal(rendered.dataset.locked, undefined);
+  assert.match(rendered.getAttribute("transform"), /scale\(-1 1\)$/);
+  const locked = renderElement({ ...label, id: "locked", locked: true });
+  assert.equal(locked.dataset.locked, "true");
+});
+
+test("a flipped element resizes and rotates around its own frame", () => {
+  const view = { left: -1000, top: -1000, right: 1000, bottom: 1000 };
+  const picture = flipElement(elementWithAngle({ type: "image", start: [100, 100], end: [200, 200] }, 0.6), "horizontal");
+  const anchor = elementWorldPoint(picture, [100, 100]);
+  const larger = resizeRotatedElement(picture, "se", elementWorldPoint(picture, [260, 260]), view);
+  const anchorAfter = elementWorldPoint(larger, [elementBounds(larger).left, elementBounds(larger).top]);
+  assert.ok(Math.hypot(anchorAfter[0] - anchor[0], anchorAfter[1] - anchor[1]) <= 2);
+  assert.ok(elementBounds(larger).right - elementBounds(larger).left > 100);
+
+  // Alt-resizing a mirrored label from a world point keeps its centre and
+  // returns the same font scale it would get without the mirror.
+  const text = flipElement({ type: "text", at: [100, 100], text: "Hello" }, "vertical");
+  const centered = resizeCentered(text, "se", elementWorldPoint(text, [220, 160]));
+  assert.equal(centered.scale, 3);
+  assert.deepEqual(elementCenter(centered), elementCenter(text));
+
+  // A flipped shape's corner handle drags the corner under the pointer because
+  // draw-tools hands resizeElement the target in the element's frame.
+  const shape = flipElement({ type: "rectangle", start: [100, 100], end: [200, 200] }, "horizontal");
+  const worldCorner = elementWorldPoint(shape, [200, 200]);
+  const resized = resizeElement(shape, "se", elementLocalPoint(shape, [worldCorner[0] + 50, worldCorner[1] + 40]));
+  assert.deepEqual(resized.start, [100, 100]);
+  assert.deepEqual(resized.end, [150, 240]);
 });
 
