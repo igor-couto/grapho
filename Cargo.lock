@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "grapho"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "ammonia",
  "argon2",
