@@ -1,19 +1,19 @@
 {
     "##": "Source of truth for the Scoop bucket. Copy to bucket/grapho.json in a repository named scoop-grapho.",
-    "version": "0.4.11",
+    "version": "0.4.12",
     "description": "A quiet, local-first document editor that runs in your browser.",
     "homepage": "https://github.com/igor-couto/grapho",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/igor-couto/grapho/releases/download/v0.4.11/grapho-0.4.11-windows-x86_64.zip",
-            "hash": "6e07b621533e79a771b8fe65e5437bbdcb51c224133f00a748d0e08295b01ce8",
-            "extract_dir": "grapho-0.4.11-windows-x86_64"
+            "url": "https://github.com/igor-couto/grapho/releases/download/v0.4.12/grapho-0.4.12-windows-x86_64.zip",
+            "hash": "e1dca60b585f8a7832d496a6e5f59401cba319ce2db43a8f9fe9af3dcf85e737",
+            "extract_dir": "grapho-0.4.12-windows-x86_64"
         },
         "arm64": {
-            "url": "https://github.com/igor-couto/grapho/releases/download/v0.4.11/grapho-0.4.11-windows-aarch64.zip",
-            "hash": "806b8bbf16de5d1ff6acfcd829fcd779fc1f30a547128eaec1e0b4795726892f",
-            "extract_dir": "grapho-0.4.11-windows-aarch64"
+            "url": "https://github.com/igor-couto/grapho/releases/download/v0.4.12/grapho-0.4.12-windows-aarch64.zip",
+            "hash": "cfd844e0d20084fe86eed3a0b6a6ca1d474ac4d476cded709e6e510b5c8d7620",
+            "extract_dir": "grapho-0.4.12-windows-aarch64"
         }
     },
     "bin": "grapho.exe",
