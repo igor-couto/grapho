@@ -3814,6 +3814,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawing_text_border_requires_version_18_and_round_trips_the_border() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let request = |request| async { app.clone().oneshot(request).await.unwrap() };
+        let id = Uuid::new_v4();
+        let path = format!("/api/documents/{id}/drawing");
+        let previous = format!("{path}?scene=true&version=17");
+        let current = format!("{path}?scene=true&version=18");
+        let scene = json!({
+            "title": "Outlined label", "version": 17,
+            "elements": [
+                { "id": Uuid::new_v4(), "type": "text", "at": [30, 40], "text": "Label" }
+            ]
+        });
+        assert_eq!(
+            request(put_json(&format!("{path}?draft=true"), scene.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let mut upgraded = scene.clone();
+        upgraded["version"] = json!(18);
+        assert_eq!(json_body(request(get(&current)).await).await, upgraded);
+
+        let mut outlined = upgraded.clone();
+        outlined["elements"][0]["style"] = json!({ "border": "#307bd2" });
+        for invalid in [json!("#12345"), json!("red"), json!("transparent")] {
+            let mut bad = outlined.clone();
+            bad["elements"][0]["style"]["border"] = invalid.clone();
+            assert_eq!(
+                request(put_json(&path, bad)).await.status(),
+                StatusCode::BAD_REQUEST,
+                "border {invalid} is not a hex color"
+            );
+        }
+        // A version 17 client does not understand a label border.
+        let mut older = outlined.clone();
+        older["version"] = json!(17);
+        assert_eq!(
+            request(put_json(&path, older)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Until a label has a border, a version 17 client can still read it.
+        assert_eq!(json_body(request(get(&previous)).await).await, scene);
+        assert_eq!(
+            request(put_json(&path, outlined.clone())).await.status(),
+            StatusCode::OK
+        );
+
+        assert_eq!(json_body(request(get(&current)).await).await, outlined);
+        assert_eq!(request(get(&previous)).await.status(), StatusCode::CONFLICT);
+        let mut stale = outlined.clone();
+        stale["version"] = json!(17);
+        for older_client in [scene.clone(), stale] {
+            assert_eq!(
+                request(put_json(&path, older_client)).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+
+        let reopened = Store::load(directory.clone()).await.unwrap();
+        let restored = reopened.get(id).await.unwrap();
+        let stored =
+            serde_json::to_value(restored.drawing_data(Some(18)).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["version"], json!(18));
+        assert_eq!(stored["elements"], outlined["elements"]);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn private_routes_ask_for_a_password() {
         let (app, directory) = test_app(Some("a password long enough")).await;
 

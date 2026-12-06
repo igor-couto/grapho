@@ -40,7 +40,7 @@ const ELEMENTS = [
     id: "text-id", type: "text", at: [5, 6], text: "Hello\nworld", scale: 2.5, angle: 0.1,
     style: {
       font_family: "hand_drawn", font_size: "xl", text_align: "center",
-      stroke: "#bf720b", fill: "#f0c879", opacity: 60,
+      stroke: "#bf720b", fill: "#f0c879", border: "#307bd2", opacity: 60,
     },
   },
   {
@@ -182,6 +182,15 @@ test("a label keeps its writing, its background, its scale, and a style every re
   }), { type: "text", at: [0, 0], text: "Hi", style: { fill: "#f0c879" } });
   for (const fill of ["#12345", "red", "#f0c87", 7, null]) {
     assert.equal(decodeOne({ type: "text", at: [0, 0], text: "Hi", style: { fill } }), null, String(fill));
+  }
+  assert.deepEqual(decodeOne({
+    type: "text", at: [0, 0], text: "Hi", style: { fill: "#f0c879", border: "#307bd2" },
+  }), {
+    type: "text", at: [0, 0], text: "Hi",
+    style: { fill: "#f0c879", border: "#307bd2" },
+  });
+  for (const border of ["#12345", "red", "#f0c87", 7, null]) {
+    assert.equal(decodeOne({ type: "text", at: [0, 0], text: "Hi", style: { border } }), null, String(border));
   }
   assert.equal(decodeOne({
     type: "text", at: [0, 0], text: "Hi", style: { font_size: "huge" },

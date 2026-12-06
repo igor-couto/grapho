@@ -1,19 +1,21 @@
 import { isStyledShape } from "./draw-geometry.js";
 
 const defaults = {
-  stroke: null, fill: null, width: 2, pattern: "solid", roughness: 0, edges: "sharp", opacity: 100,
+  stroke: null, fill: null, border: null, width: 2, pattern: "solid", roughness: 0, edges: "sharp", opacity: 100,
   route: "straight", start_head: "none", end_head: "arrow", pressure: "uniform",
   font_family: "normal", font_size: "s", text_align: "left",
 };
 const arrowFields = new Set(["route", "start_head", "end_head"]);
 const pencilFields = new Set([undefined, "stroke", "fill", "width", "pressure", "opacity"]);
 const textOnlyFields = new Set(["font_family", "font_size", "text_align"]);
-const textFields = new Set([undefined, "stroke", "fill", "opacity", "layers", ...textOnlyFields]);
+const textFields = new Set([undefined, "stroke", "fill", "border", "opacity", "layers", ...textOnlyFields]);
 const imageFields = new Set([undefined, "edges", "opacity", "layers"]);
 const headChoices = [["", "Mixed"], ["none", "None"], ["arrow", "Arrow"], ["triangle", "Triangle"], ["bar", "Bar"]];
+const inkColors = [["#d94b58", "Red"], ["#299456", "Green"], ["#307bd2", "Blue"], ["#bf720b", "Amber"]];
 const colors = {
-  stroke: [[null, "Default ink"], ["#d94b58", "Red"], ["#299456", "Green"], ["#307bd2", "Blue"], ["#bf720b", "Amber"]],
+  stroke: [[null, "Default ink"], ...inkColors],
   fill: [[null, "Transparent"], ["#f5a0a4", "Red"], ["#9ccba9", "Green"], ["#9fc4ed", "Blue"], ["#f0c879", "Amber"]],
+  border: [[null, "None"], ...inkColors],
 };
 const choices = {
   width: [[1, "Thin", "M4 12h16", 1.4], [2, "Medium", "M4 12h16", 2.6], [3, "Thick", "M4 12h16", 4.5]],
@@ -94,6 +96,7 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
   const toggleLabel = toggle.querySelector("span");
   const stroke = document.getElementById("drawingStyleStroke");
   const background = document.getElementById("drawingStyleBackground");
+  const border = document.getElementById("drawingStyleBorder");
   const width = document.getElementById("drawingStyleWidth");
   const pattern = document.getElementById("drawingStylePattern");
   const roughness = document.getElementById("drawingStyleRoughness");
@@ -190,13 +193,15 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
       for (const [value, label] of colors[key]) {
         const button = addChoice(row, key, value, label);
         button.classList.add("is-swatch");
-        if (key === "fill" && value === null) button.classList.add("is-clear");
+        if (value === null && (key === "fill" || key === "border")) button.classList.add("is-clear");
         else button.style.setProperty("--swatch", value ?? "var(--ink)");
       }
       const input = document.createElement("input");
       input.type = "color";
       input.className = "drawing-style-color";
-      const label = key === "stroke" ? "Custom stroke color" : "Custom background color";
+      const label = key === "stroke" ? "Custom stroke color"
+        : key === "border" ? "Custom border color"
+        : "Custom background color";
       input.title = label;
       input.setAttribute("aria-label", label);
       row.append(input);
@@ -241,6 +246,7 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     const supports = key => tool === "select" ? selected.some(item => supportsStyle(item.type, key)) : supportsStyle(tool, key);
     stroke.hidden = !supports("stroke");
     background.hidden = !supports("fill");
+    border.hidden = !supports("border");
     width.hidden = !supports("width");
     pattern.hidden = !supports("pattern");
     roughness.hidden = !supports("roughness");

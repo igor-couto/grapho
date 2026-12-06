@@ -25,7 +25,8 @@ const ROTATION_VERSION: u32 = 14;
 const TEXT_SCALE_VERSION: u32 = 15;
 const TEXT_BACKGROUND_VERSION: u32 = 16;
 const LINE_BEND_VERSION: u32 = 17;
-const SCENE_VERSION: u32 = LINE_BEND_VERSION;
+const TEXT_BORDER_VERSION: u32 = 18;
+const SCENE_VERSION: u32 = TEXT_BORDER_VERSION;
 const LEGACY_FENCE: &str = "```grapho-drawing-v1";
 const SQUARE_SIZE: i32 = 1000;
 const MAX_COORDINATE: i32 = 65_535;
@@ -272,6 +273,8 @@ struct TextStyle {
     stroke: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fill: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     font_family: Option<TextFamily>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -536,6 +539,9 @@ impl DrawingScene {
                                 && style.stroke.as_deref().is_none_or(is_hex_color)
                                 && style.fill.as_deref().is_none_or(|fill| {
                                     version >= TEXT_BACKGROUND_VERSION && is_hex_color(fill)
+                                })
+                                && style.border.as_deref().is_none_or(|border| {
+                                    version >= TEXT_BORDER_VERSION && is_hex_color(border)
                                 })
                                 && style.opacity.is_none_or(|opacity| opacity <= 100)
                         }),

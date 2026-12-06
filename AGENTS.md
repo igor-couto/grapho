@@ -297,13 +297,22 @@ shapes, pencil strokes, and images. Version 15 adds an optional text scale that
 multiplies the font preset; it is bounded to 0.25 through 16 and omitted at one.
 Version 16 adds an optional background color for text labels, painted behind the
 label's writing. Version 17 adds an optional bend point for arrows and lines: a
-shaft that curves through that middle point, stored beside its endpoints. The
-drawing page requests
-`?scene=true&version=17` and fits the saved scene on opening. Middle-button
+shaft that curves through that middle point, stored beside its endpoints.
+Version 18 adds an optional border color for text labels, drawn around the
+label's background box. The drawing page requests
+`?scene=true&version=18` and fits the saved scene on opening. Middle-button
 dragging and horizontal scrolling pan the viewport.
 Vertical scrolling zooms around the pointer. The view lives in memory. The store
 rejects a legacy write when the saved scene contains data that the older client
 could not represent.
+The drawing page keeps its title in the header, where the editor's formatting
+bar sits, and the tool palette floats over the top of the canvas instead of
+taking a row above it, the way Excalidraw does. The canvas fills the rest of the
+window. The shape-style panel floats below the palette on the left, in
+`assets/draw.html`'s `.drawing-overlay`; it opens by itself on a desktop, and a
+small toggle opens it on a phone. On a phone a fitted view also leaves the
+palette's height free at the top, so a reopened drawing is not hidden behind
+it; `floatingToolbarInset` in `assets/draw-tools.js` measures that gap.
 Older fenced Markdown drawings convert on their next successful drawing save.
 Draw controls creation in the picker, and existing drawings can always open
 and save. `assets/draw-geometry.js` renders and hit-tests the shapes.
@@ -321,17 +330,20 @@ handle above its frame; dragging it turns the element around its bounds centre,
 Shift snaps to 15-degree steps, and resizing a turned element keeps the opposite
 corner fixed on the page. A selected text label also paints four corner resize
 handles: dragging one scales the label's font preset and keeps the opposite
-corner fixed, and holding Alt scales it around the label's centre instead. The
-angle is radians stored beside the unchanged
-coordinates, so rendering, picking, and marquee selection rotate the pointer's
-frame instead of rewriting the shape. Arrows and lines do not rotate. A selected
-arrow or line is edited through its points, not through a rectangle frame: a
-two-point shaft paints round endpoint handles and a small middle dot, and
-dragging the dot bends it into a curve through that point. A bend or a
-click-to-draw vertex gives it more than one segment, and the frame returns with
-corner handles that scale the whole path, beside a round handle at every point.
-Dragging an endpoint moves only that end. A bent arrow stores the curved route,
-and choosing an arrow type in the style panel drops the hand-set bend.
+corner fixed. A shape or pencil stroke resizes the same way through its corners,
+an image keeps its aspect ratio while it scales, and a line or arrow with frame
+corners scales its whole path. Holding Alt while dragging any of those corner
+handles scales the element around its own centre instead. The angle is radians
+stored beside the unchanged coordinates, so rendering, picking, and marquee
+selection rotate the pointer's frame instead of rewriting the shape. Arrows and
+lines do not rotate. A selected arrow or line is edited through its points, not
+through a rectangle frame: a two-point shaft paints round endpoint handles and a
+small middle dot, and dragging the dot bends it into a curve through that point.
+A bend or a click-to-draw vertex gives it more than one segment, and the frame
+returns with corner handles that scale the whole path, beside a round handle at
+every point. Dragging an endpoint moves only that end. A bent arrow stores the
+curved route, and choosing an arrow type in the style panel drops the hand-set
+bend.
 Ctrl+C, Ctrl+X, and Ctrl+V copy, cut, and paste every object type, not only
 images. `assets/draw-clipboard.js` carries the selection as JSON under a private
 clipboard type: copy leaves the ids out, and paste rebuilds the elements with

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  drawingTextLayout, elementAngle, elementBounds, elementLocalPoint, elementMidpoint, elementWithAngle,
-  elementWorldBounds, elementWorldPoint, hitsSegment, hitTest, moveElement, normalizeAngle, renderElement,
-  resizeElement, resizeRotatedElement, resizeTextCentered, rotatePoint, selectionHandles,
-  simulatedPencilPressure,
+  DRAWING_COORDINATE_LIMIT, drawingTextLayout, elementAngle, elementBounds, elementCenter,
+  elementLocalPoint, elementMidpoint, elementWithAngle, elementWorldBounds, elementWorldPoint, hitsSegment,
+  hitTest, isCornerHandle, moveElement, normalizeAngle, renderElement, resizeCentered, resizeElement,
+  resizeRotatedElement, rotatePoint, selectionHandles, simulatedPencilPressure,
 } from "../assets/draw-geometry.js";
 
 // The geometry module measures text with a canvas, which Node does not have.
@@ -321,10 +321,10 @@ test("a text label offers four corner handles and resizes by its font scale", ()
   assert.equal(drawingTextLayout(largePreset).fontSize, 120);
 });
 
-test("a text background follows the label's own layout box", () => {
+test("a text background and border follow the label's own layout box", () => {
   const label = {
     id: "label", type: "text", at: [100, 100], text: "Hello",
-    style: { fill: "#f0c879", opacity: 60 },
+    style: { fill: "#f0c879", border: "#307bd2", opacity: 60 },
   };
   const node = renderElement(label);
   assert.equal(node.tagName, "g");
@@ -336,11 +336,20 @@ test("a text background follows the label's own layout box", () => {
     [100, 100, 60, 30],
   );
   assert.equal(background.getAttribute("fill"), "#f0c879");
-  // Opacity fades the fill and the writing as one label.
+  assert.equal(background.getAttribute("stroke"), "#307bd2");
+  assert.equal(background.getAttribute("vector-effect"), "non-scaling-stroke");
+  // Opacity fades the fill, the border, and the writing as one label.
   assert.equal(node.getAttribute("opacity"), "0.6");
   assert.equal(writing.tagName, "text");
   assert.equal(writing.textContent, "Hello");
   assert.equal(writing.getAttribute("opacity"), null);
+
+  // A border on its own still paints an outlined box behind the writing.
+  const outlined = renderElement({ ...label, style: { border: "#d94b58" } });
+  const [outline] = outlined.children;
+  assert.equal(outline.getAttribute("fill"), "none");
+  assert.equal(outline.getAttribute("stroke"), "#d94b58");
+  assert.equal(outlined.getAttribute("opacity"), "1");
 
   const plain = renderElement({ ...label, style: undefined });
   assert.equal(plain.tagName, "text");
@@ -374,25 +383,67 @@ test("text resizing keeps the opposite corner fixed and stays inside the drag li
 test("Alt resizing keeps the label's centre and works on a turned label", () => {
   const text = { type: "text", at: [100, 100], text: "Hello" };
   const center = [(100 + 160) / 2, (100 + 130) / 2];
-  const larger = resizeTextCentered(text, "se", [220, 160]);
+  const larger = resizeCentered(text, "se", [220, 160]);
   assert.equal(larger.scale, 3);
   const box = elementBounds(larger);
   assert.deepEqual([(box.left + box.right) / 2, (box.top + box.bottom) / 2], center);
   assert.deepEqual([box.left, box.top], [40, 70]);
 
   const turned = elementWithAngle(text, 0.6);
-  const anchor = elementWorldPoint(turned, [100, 100]);
-  const resized = resizeRotatedElement(turned, "se", [340, 300], { left: -1000, top: -1000, right: 1000, bottom: 1000 });
-  const nextAnchor = elementWorldPoint(resized, [elementBounds(resized).left, elementBounds(resized).top]);
-  assert.ok(Math.hypot(nextAnchor[0] - anchor[0], nextAnchor[1] - anchor[1]) <= 2);
-  assert.ok(elementBounds(resized).right - elementBounds(resized).left > 60);
-
-  const turnedCenter = elementWorldPoint(turned, elementLocalPoint(turned, [130, 115]));
-  const centered = resizeTextCentered(turned, "se", elementWorldPoint(turned, [220, 160]));
-  const nextCenter = elementWorldPoint(centered, [
-    (elementBounds(centered).left + elementBounds(centered).right) / 2,
-    (elementBounds(centered).top + elementBounds(centered).bottom) / 2,
-  ]);
-  assert.ok(Math.hypot(nextCenter[0] - turnedCenter[0], nextCenter[1] - turnedCenter[1]) <= 2);
+  const centered = resizeCentered(turned, "se", elementWorldPoint(turned, [220, 160]));
   assert.equal(centered.scale, 3);
+  assert.deepEqual(elementCenter(centered), elementCenter(turned));
+  assert.equal(elementAngle(centered), 0.6);
 });
+
+test("Alt resizing scales every corner-resizable object around its centre", () => {
+  // A shape's dragged corner follows the pointer and the opposite corner mirrors.
+  const rectangle = { type: "rectangle", start: [200, 100], end: [100, 200] };
+  const grown = resizeCentered(rectangle, "se", [250, 180]);
+  assert.deepEqual([grown.start, grown.end], [[250, 120], [50, 180]]);
+  assert.deepEqual(elementCenter(grown), elementCenter(rectangle));
+
+  // The round point handles keep their ordinary drag, so Alt does nothing there.
+  assert.equal(isCornerHandle("se"), true);
+  assert.equal(isCornerHandle("end"), false);
+  const arrow = { type: "arrow", start: [500, 80], end: [600, 250] };
+  assert.deepEqual(resizeCentered(arrow, "end", [28.2, -20]), resizeElement(arrow, "end", [28.2, -20]));
+
+  // A path with frame corners scales every point from the centre.
+  const path = { type: "line", start: [100, 100], vertices: [[200, 100]], end: [300, 300] };
+  const scaled = resizeCentered(path, "se", [400, 250]);
+  assert.deepEqual(scaled.start, [0, 150]);
+  assert.deepEqual(scaled.vertices, [[200, 150]]);
+  assert.deepEqual(scaled.end, [400, 250]);
+  assert.deepEqual(elementCenter(scaled), elementCenter(path));
+
+  // An exactly vertical stroke uses its one factor on both axes.
+  const stroke = { type: "pencil", points: [[80, 50], [80, 100], [80, 150]] };
+  const stretched = resizeCentered(stroke, "se", [120, 250]);
+  assert.deepEqual(stretched.points, [[80, -50], [80, 100], [80, 250]]);
+  assert.deepEqual(elementCenter(stretched), elementCenter(stroke));
+
+  // An image keeps its aspect ratio while both sides move away from the centre.
+  const picture = { type: "image", start: [300, 275], end: [500, 375] };
+  const pictureCenter = elementCenter(picture);
+  const bigger = resizeCentered(picture, "se", [700, 465]);
+  const [width, height] = bigger.end.map((value, index) => value - bigger.start[index]);
+  assert.ok(width > 200 && Math.abs(width / height - 2) < 0.02);
+  assert.deepEqual(elementCenter(bigger), pictureCenter);
+
+  // A turned element keeps its rotation centre and angle on the page.
+  const turned = elementWithAngle(picture, 0.6);
+  const turnedBigger = resizeCentered(turned, "se", elementWorldPoint(turned, [700, 465]));
+  assert.equal(elementAngle(turnedBigger), 0.6);
+  assert.deepEqual(elementCenter(turnedBigger), elementCenter(turned));
+  const [turnedWidth, turnedHeight] = turnedBigger.end.map((value, index) => value - turnedBigger.start[index]);
+  assert.ok(Math.abs(turnedWidth / turnedHeight - 2) < 0.02);
+
+  // Growing from the centre never pushes a coordinate past the drawable range.
+  const tiny = { type: "pencil", points: [[60000, 60000], [60001, 60000]] };
+  const huge = resizeCentered(tiny, "se", [-DRAWING_COORDINATE_LIMIT, -DRAWING_COORDINATE_LIMIT]);
+  for (const [x, y] of huge.points) {
+    assert.ok(Math.abs(x) <= DRAWING_COORDINATE_LIMIT && Math.abs(y) <= DRAWING_COORDINATE_LIMIT, `${x}, ${y}`);
+  }
+});
+

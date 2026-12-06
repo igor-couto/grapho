@@ -1,6 +1,10 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const DRAWING_COORDINATE_LIMIT = 65535;
 const SQUARE_VIEW = { left: 0, top: 0, right: 1000, bottom: 1000 };
+const SCENE_BOUNDS = {
+  left: -DRAWING_COORDINATE_LIMIT, top: -DRAWING_COORDINATE_LIMIT,
+  right: DRAWING_COORDINATE_LIMIT, bottom: DRAWING_COORDINATE_LIMIT,
+};
 const TEXT_SIZES = { s: 24, m: 32, l: 44, xl: 60 };
 const TEXT_SCALE_MIN = 0.25;
 const TEXT_SCALE_MAX = 16;
@@ -317,13 +321,15 @@ function renderText(element) {
   const { fontSize, fontFamily, lineHeight, align, lines, width, height } = drawingTextLayout(element);
   const anchors = { left: "start", center: "middle", right: "end" };
   const textX = x + ({ left: 0, center: width / 2, right: width })[align];
+  const fill = style?.fill;
+  const border = style?.border;
   const attributes = {
     "font-size": fontSize, "font-family": fontFamily, "text-anchor": anchors[align],
     fill: style?.stroke ?? "currentColor", stroke: "none",
   };
-  // The fill is a background behind the whole label, so it fades with the
-  // writing as one object rather than sitting under a transparent label.
-  if (!style?.fill) attributes.opacity = (style?.opacity ?? 100) / 100;
+  // A background or border is part of the label, so it fades with the writing
+  // as one object rather than sitting under a transparent one.
+  if (!fill && !border) attributes.opacity = (style?.opacity ?? 100) / 100;
   const node = svg("text", attributes);
   node.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
   lines.forEach((line, index) => {
@@ -331,9 +337,16 @@ function renderText(element) {
     span.textContent = line;
     node.append(span);
   });
-  if (!style?.fill) return node;
+  if (!fill && !border) return node;
+  const box = { x, y, width, height, fill: fill ?? "none" };
+  if (border) {
+    box.stroke = border;
+    box["stroke-width"] = strokeWidth(style);
+    // The outline keeps the same screen weight as a shape's stroke at any zoom.
+    box["vector-effect"] = "non-scaling-stroke";
+  }
   const group = svg("g", { opacity: (style.opacity ?? 100) / 100 });
-  group.append(svg("rect", { x, y, width, height, fill: style.fill }), node);
+  group.append(svg("rect", box), node);
   return group;
 }
 
@@ -731,12 +744,6 @@ function resizeTextAt(element, handle, target, centered = false) {
   };
 }
 
-// Alt-dragging scales text around its own centre. The rotation centre is that
-// same point, so the caller can hand over a world point for turned labels.
-export function resizeTextCentered(element, handle, point) {
-  return resizeTextAt(element, handle, elementLocalPoint(element, point), true);
-}
-
 export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
   const target = [
     clamp(Math.round(x), view.left, view.right),
@@ -783,6 +790,10 @@ export function resizeElement(element, handle, [x, y], view = SQUARE_VIEW) {
 const CORNER_HANDLES = ["nw", "ne", "se", "sw"];
 const OPPOSITE_HANDLE = { nw: "se", ne: "sw", se: "nw", sw: "ne" };
 
+export function isCornerHandle(name) {
+  return CORNER_HANDLES.includes(name);
+}
+
 function cornerFor(handle, box) {
   return corners(box)[CORNER_HANDLES.indexOf(handle)];
 }
@@ -810,4 +821,55 @@ export function resizeRotatedElement(element, handle, target, view = SQUARE_VIEW
   dy = clamp(dy, -limit - nextBox.top, limit - nextBox.bottom);
   if (!dx && !dy) return resized;
   return transformPoints(resized, ([x, y]) => [x + dx, y + dy]);
+}
+
+// A corner drag normally holds the opposite corner on the page. Holding Alt
+// keeps the element's own centre instead, so the frame grows from both sides.
+// A turned element is scaled in its own coordinates, which leaves its rotation
+// centre exactly where it was. Images keep their aspect ratio and labels their
+// font proportions; both measures are the corner projected on its own radius.
+export function resizeCentered(element, handle, point) {
+  if (!isCornerHandle(handle)) return resizeElement(element, handle, point);
+  const target = elementLocalPoint(element, point);
+  if (element.type === "text") return resizeTextAt(element, handle, target, true);
+  const box = elementBounds(element);
+  const center = centerOf(box);
+  const [cornerX, cornerY] = cornerFor(handle, box);
+  const spanX = cornerX - center[0], spanY = cornerY - center[1];
+  if (!spanX && !spanY) return element;
+  // The centre stays put, so the room on the tighter side bounds every scale;
+  // that keeps the growing frame inside the drawable area and the store valid.
+  const roomX = Math.min(center[0] - SCENE_BOUNDS.left, SCENE_BOUNDS.right - center[0]);
+  const roomY = Math.min(center[1] - SCENE_BOUNDS.top, SCENE_BOUNDS.bottom - center[1]);
+  if (element.type === "image") {
+    const width = Math.abs(spanX) * 2, height = Math.abs(spanY) * 2;
+    const requested = (spanX * (target[0] - center[0]) + spanY * (target[1] - center[1]))
+      / (spanX * spanX + spanY * spanY);
+    const maxScale = Math.min(
+      spanX ? roomX / Math.abs(spanX) : Infinity,
+      spanY ? roomY / Math.abs(spanY) : Infinity,
+    );
+    const scale = clamp(requested, Math.max(1 / width, 1 / height), maxScale);
+    if (!Number.isFinite(scale)) return element;
+    const nextWidth = Math.max(1, Math.round(width * scale));
+    const nextHeight = Math.max(1, Math.round(height * scale));
+    const left = Math.round(center[0] - nextWidth / 2);
+    const top = Math.round(center[1] - nextHeight / 2);
+    return { ...element, start: [left, top], end: [left + nextWidth, top + nextHeight] };
+  }
+  // An exactly vertical or horizontal stroke scales both axes by the factor
+  // its one meaningful handle asks for, as anchored resizing does.
+  let scaleX = spanX ? (target[0] - center[0]) / spanX : null;
+  let scaleY = spanY ? (target[1] - center[1]) / spanY : null;
+  if (scaleX === null) scaleX = scaleY;
+  if (scaleY === null) scaleY = scaleX;
+  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY)) return element;
+  const capX = spanX ? roomX / Math.abs(spanX) : Infinity;
+  const capY = spanY ? roomY / Math.abs(spanY) : Infinity;
+  scaleX = Math.sign(scaleX) * Math.min(Math.abs(scaleX), capX);
+  scaleY = Math.sign(scaleY) * Math.min(Math.abs(scaleY), capY);
+  return transformPoints(element, ([x, y]) => [
+    Math.round(center[0] + (x - center[0]) * scaleX),
+    Math.round(center[1] + (y - center[1]) * scaleY),
+  ]);
 }

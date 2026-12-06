@@ -1,8 +1,8 @@
 import {
   drawingTextLayout, elementAngle, elementBounds, elementCenter, elementWithAngle, elementWorldBounds,
-  elementWorldPoint, hitTest, hitsSegment, isRotatable, moveElement, renderElement, resizeElement,
-  resizeRotatedElement, resizeTextCentered, selectionHandles, simulatedPencilPressure, updatePencilStroke,
-  DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
+  elementWorldPoint, hitTest, hitsSegment, isCornerHandle, isRotatable, moveElement, renderElement,
+  resizeCentered, resizeElement, resizeRotatedElement, selectionHandles, simulatedPencilPressure,
+  updatePencilStroke, DRAWING_COORDINATE_LIMIT as MAX_COORDINATE,
 } from "./draw-geometry.js";
 
 const BASE_SIZE = 1000;
@@ -66,6 +66,8 @@ export function createDrawingTools({
   const overlay = document.getElementById("drawingSelection");
   const editor = document.getElementById("drawingTextEditor");
   const stylePanel = document.getElementById("drawingStylePanel");
+  const toolbar = document.getElementById("drawingToolbar");
+  const compactScreens = matchMedia("(max-width: 640px)");
   const nodes = new Map();
   let tool = "select";
   let selected = new Set();
@@ -96,6 +98,17 @@ export function createDrawingTools({
     canvas.style.backgroundPosition = `${-viewBox.x / displayScale}px ${-viewBox.y / displayScale}px`;
   }
 
+  function floatingToolbarInset() {
+    // On a phone the tools float over the canvas as a two-row palette, which is
+    // tall enough to hide the top of a fitted drawing. Leave room for them; on a
+    // desktop the single row only ever covers a thin strip of the canvas.
+    if (!toolbar || !compactScreens.matches) return 0;
+    const canvasBox = canvas.getBoundingClientRect();
+    if (!canvasBox.height) return 0;
+    const inset = Math.ceil(toolbar.getBoundingClientRect().bottom - canvasBox.top) + 12;
+    return clamp(inset, 0, canvasBox.height / 2);
+  }
+
   function fitViewport(growOnly = false) {
     const { width, height } = canvas.getBoundingClientRect();
     if (!width || !height) return;
@@ -109,21 +122,25 @@ export function createDrawingTools({
       moveViewport(centerX - viewBox.width / 2, centerY - viewBox.height / 2);
       return;
     }
+    const inset = floatingToolbarInset();
     const scene = getElements();
     const bounds = scene.length ? unionBounds(scene) : { left: 0, top: 0, right: 0, bottom: 0 };
     const left = clamp(Math.floor(bounds.left), MIN_COORDINATE, 0);
     const top = clamp(Math.floor(bounds.top), MIN_COORDINATE, 0);
+    const right = Math.min(MAX_COORDINATE, bounds.right);
+    const bottom = Math.min(MAX_COORDINATE, bounds.bottom);
     // Use one scale for both axes. The shorter side starts at 1000 units,
     // and the visible area grows to fit saved objects when the window shrinks.
     const unitsPerPixel = Math.max(
       growOnly ? viewBox.width / width : 0,
-      Math.max(BASE_SIZE, Math.min(MAX_COORDINATE, bounds.right) - left) / width,
-      Math.max(BASE_SIZE, Math.min(MAX_COORDINATE, bounds.bottom) - top) / height,
+      Math.max(BASE_SIZE, right - left) / width,
+      Math.max(BASE_SIZE, bottom - top) / height,
+      (bottom - top) / Math.max(1, height - inset),
     );
     fitScale = displayScale = unitsPerPixel;
     viewBox.width = width * unitsPerPixel;
     viewBox.height = height * unitsPerPixel;
-    moveViewport(left, top);
+    moveViewport(left, top - inset * unitsPerPixel);
   }
 
   function pointAt(event, bounds) {
@@ -214,15 +231,14 @@ export function createDrawingTools({
   // on a two-point line or arrow, besides the two ends. Frame corners stay
   // square so they read as "resize the whole path" rather than "move a point".
   function paintLinearHandles(handles, scale, frame) {
-    const isCorner = name => ["nw", "ne", "se", "sw"].includes(name);
     const size = 8 * scale;
     for (const { name, point: [x, y] } of handles) {
-      if (!isCorner(name)) continue;
+      if (!isCornerHandle(name)) continue;
       const handle = overlayRect("drawing-resize-handle", x - size / 2, y - size / 2, size, size, frame);
       handle.dataset.handle = name;
     }
     for (const { name, point: [x, y] } of handles) {
-      if (isCorner(name)) continue;
+      if (isCornerHandle(name)) continue;
       const handle = name === "midpoint"
         ? overlayShape("circle", "drawing-midpoint-handle", { cx: x, cy: y, r: 2.5 * scale }, frame)
         : overlayShape("circle", "drawing-point-handle", { cx: x, cy: y, r: 4.5 * scale }, frame);
@@ -356,6 +372,8 @@ export function createDrawingTools({
     editor.style.background = fill
       ? `color-mix(in srgb, ${fill} ${editing.style?.opacity ?? 100}%, transparent)`
       : "";
+    // An outline previews the label's border without moving the editing text.
+    editor.style.outline = editing.style?.border ? `1px solid ${editing.style.border}` : "";
     const left = (textAt[0] - viewBox.x) * scale;
     const top = (textAt[1] - viewBox.y) * scale;
     editor.style.left = left + "px";
@@ -797,9 +815,11 @@ export function createDrawingTools({
       paintSelection(gesture.preview);
     } else if (gesture.kind === "resize") {
       const { original, handle } = gesture;
-      // Alt drags a label around its centre instead of its opposite corner.
-      const centered = original.type === "text" && event.altKey;
       const rotated = elementAngle(original) !== 0;
+      // Alt scales every object that has corner handles around its own centre
+      // instead of pinning the opposite corner. The round point handles (line
+      // ends, a bend, a vertex) keep their own drag.
+      const centered = event.altKey && isCornerHandle(handle.name);
       // The midpoint follows the pointer itself so the new curve passes through
       // the spot the writer dragged to; the other handles keep their grab
       // offset so the shape never jumps under the press.
@@ -810,13 +830,17 @@ export function createDrawingTools({
             clamp(handle.point[0] + dx, view.left, view.right),
             clamp(handle.point[1] + dy, view.top, view.bottom),
           ];
-      const unchanged = centered || rotated
-        ? samePoint(point, elementWorldPoint(original, handle.point))
-        : bending
-          ? Math.hypot(point[0] - handle.point[0], point[1] - handle.point[1]) <= 2 * unitsPerPixel()
-          : samePoint(nextPoint, handle.point);
+      const worldHandle = centered ? elementWorldPoint(original, handle.point) : null;
+      const centeredPoint = worldHandle ? [worldHandle[0] + dx, worldHandle[1] + dy] : null;
+      const unchanged = centered
+        ? samePoint(centeredPoint, worldHandle)
+        : rotated
+          ? samePoint(point, elementWorldPoint(original, handle.point))
+          : bending
+            ? Math.hypot(point[0] - handle.point[0], point[1] - handle.point[1]) <= 2 * unitsPerPixel()
+            : samePoint(nextPoint, handle.point);
       gesture.preview = unchanged ? original
-        : centered ? resizeTextCentered(original, handle.name, point)
+        : centered ? resizeCentered(original, handle.name, centeredPoint)
         : rotated ? resizeRotatedElement(original, handle.name, nextPoint, SCENE_BOUNDS)
           : resizeElement(original, handle.name, nextPoint, view);
       paintPreview(gesture.preview);

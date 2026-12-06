@@ -6,7 +6,7 @@ import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 
 const DEFAULT_TITLE = "Untitled drawing";
 const DEFAULT_BACKGROUND = { pattern: "dots", color: null, patternColor: null };
-const SCENE_VERSION = 17;
+const SCENE_VERSION = 18;
 const MAX_DRAWING_REQUEST = 24 * 1024 * 1024; // Match the API body limit.
 const HISTORY_LIMIT = 100;
 const library = document.getElementById("drawingLibraryLink");

@@ -40,6 +40,7 @@ const IMAGE_PREFIXES = [
 const STYLE_FIELDS = {
   stroke: isHexColor,
   fill: isHexColor,
+  border: isHexColor,
   width: value => Number.isInteger(value) && value >= 1 && value <= 3,
   pattern: oneOf("solid", "dashed", "dotted"),
   roughness: value => Number.isInteger(value) && value >= 0 && value <= 2,
@@ -61,7 +62,7 @@ const STYLE_KEYS = {
   line: ["stroke", "fill", "width", "pattern", "roughness", "opacity", "edges"],
   pencil: ["stroke", "fill", "width", "pressure", "opacity"],
   image: ["edges", "opacity"],
-  text: ["stroke", "fill", "font_family", "font_size", "text_align", "opacity"],
+  text: ["stroke", "fill", "border", "font_family", "font_size", "text_align", "opacity"],
 };
 
 function oneOf(...values) {

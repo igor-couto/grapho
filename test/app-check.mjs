@@ -5226,13 +5226,23 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
     const canvas = document.getElementById("drawingCanvas");
     const bounds = canvas.getBoundingClientRect();
     const { a, d } = canvas.getScreenCTM();
-    const title = document.getElementById("drawingTitle");
-    const titleBounds = title.getBoundingClientRect();
-    return document.querySelector(".editor-header #drawingToolbar")
-      && Math.abs(titleBounds.left + titleBounds.width / 2 - innerWidth / 2) < 1
-      && getComputedStyle(title).textAlign === "center"
+    const header = document.querySelector(".drawing-header");
+    const toolbar = document.getElementById("drawingToolbar");
+    const toolbarBounds = toolbar.getBoundingClientRect();
+    return Boolean(header.querySelector("#drawingTitle"))
+      && !document.querySelector(".editor-header #drawingToolbar")
+      && toolbar.closest(".drawing-surface") !== null
       && bounds.left === 0 && Math.abs(bounds.right - innerWidth) < 1
-      && Math.abs(bounds.bottom - innerHeight) < 1 && Math.abs(a - d) < 0.001;
+      && Math.abs(bounds.bottom - innerHeight) < 1 && Math.abs(a - d) < 0.001
+      && Math.abs(toolbarBounds.left + toolbarBounds.width / 2 - innerWidth / 2) < 1
+      && toolbarBounds.top >= header.getBoundingClientRect().bottom
+      && toolbarBounds.bottom < bounds.bottom;
+  })()`;
+  const centeredTitle = `(() => {
+    const title = document.getElementById("drawingTitle");
+    const bounds = title.getBoundingClientRect();
+    return Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) < 1
+      && getComputedStyle(title).textAlign === "center";
   })()`;
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -5255,9 +5265,10 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const id = await evaluate(cdp, `location.pathname.split("/").at(-1)`);
   const drawingUrl = base + "/doc/" + id + "?space=general";
   const drawingApi = base + "/api/documents/" + id + "/drawing";
-  const getScene = () => fetch(drawingApi + "?scene=true&version=17").then((response) => response.json());
+  const getScene = () => fetch(drawingApi + "?scene=true&version=18").then((response) => response.json());
   check("new drawings start with Select active", await evaluate(cdp, selectActive));
-  check("desktop drawing tools sit in the header above a centered title and full canvas", await evaluate(cdp, fillsViewport));
+  check("desktop drawing tools float over a full canvas under a centered title", await evaluate(cdp, fillsViewport)
+    && await evaluate(cdp, centeredTitle));
   await openBackground();
   check("a blank drawing offers background choices and focuses Dots by default", await evaluate(cdp, `(() => {
     const dialog = document.getElementById("drawingBackgroundDialog");
@@ -5311,7 +5322,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   const drawingFile = path.join(dataDir, "Release sketch.drawing.json");
   const disk = JSON.parse(await readFile(drawingFile, "utf8"));
   equal("redo saves the original pencil element with the same ID", JSON.stringify(disk.elements), JSON.stringify(original.elements));
-  equal("the drawing file has the current scene version", disk.version, 17);
+  equal("the drawing file has the current scene version", disk.version, 18);
 
   await openBackground();
   await changeBackgroundColors("#254263", "#7cbfe8");
@@ -5365,10 +5376,14 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
   check("resetting both colors saves a color-only edit and keeps Grid", resetScene.background === "grid"
     && resetScene.background_color === undefined && resetScene.pattern_color === undefined);
   equal("the same stroke reopens at 390px", await evaluate(cdp, `document.querySelector("#drawingInk path")?.getAttribute("d")`), savedPath);
-  check("the phone canvas fills the viewport below its header and centered title", await evaluate(cdp, fillsViewport));
+  check("the phone canvas fills the viewport below its header and floating tools", await evaluate(cdp, fillsViewport));
   check("wide desktop ink is visible when reopened on a phone", await evaluate(cdp, `(() => {
     const stroke = document.querySelector("#drawingInk path").getBoundingClientRect();
-    return stroke.left >= 0 && stroke.right <= innerWidth && stroke.bottom <= innerHeight;
+    return stroke.left >= 0 && stroke.right <= innerWidth + 1 && stroke.bottom <= innerHeight;
+  })()`));
+  check("the fitted drawing opens below the floating tools", await evaluate(cdp, `(() => {
+    const stroke = document.querySelector("#drawingInk path").getBoundingClientRect();
+    return stroke.top >= document.getElementById("drawingToolbar").getBoundingClientRect().bottom;
   })()`));
   check("the drawing fits without horizontal scrolling", await evaluate(cdp, `document.documentElement.scrollWidth === innerWidth`));
   check("each drawing tool can be tapped at 390px", await evaluate(cdp, `(() => {
@@ -5555,6 +5570,25 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     closeTo(resized?.start, [100, 185]) && closeTo(resized?.end, [265, 305]), JSON.stringify(resized));
   await pressKey("z", "KeyZ", 90, 2);
   equal("undo restores the rectangle before resizing", JSON.stringify((await savedElements()).find((element) => element.id === rectangleId)), JSON.stringify(moved));
+
+  // Alt scales the shape around its centre instead of pinning the opposite
+  // corner, so both sides move away from the middle.
+  await gesture(
+    [moved.end[0], moved.end[1]],
+    [moved.end[0] + 60, moved.end[1] + 90], 1,
+  );
+  const centeredShape = (await savedElements()).find((element) => element.id === rectangleId);
+  const shapeCenter = rectangle => rectangle.start.map((value, index) => (value + rectangle.end[index]) / 2);
+  const [movedCenterX, movedCenterY] = shapeCenter(moved);
+  const [centredCenterX, centredCenterY] = shapeCenter(centeredShape ?? moved);
+  check("Alt resizing a shape keeps its centre and grows both sides",
+    Math.abs(centredCenterX - movedCenterX) <= 2 && Math.abs(centredCenterY - movedCenterY) <= 2
+      && centeredShape?.end[0] - centeredShape?.start[0] > moved.end[0] - moved.start[0]
+      && centeredShape?.end[1] - centeredShape?.start[1] > moved.end[1] - moved.start[1],
+    JSON.stringify({ moved, centeredShape }));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo removes the centred shape size",
+    JSON.stringify((await savedElements()).find((element) => element.id === rectangleId)), JSON.stringify(moved));
 
   // A single selected shape offers Excalidraw's rotation handle above its frame.
   await evaluate(cdp, `if (!document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
@@ -6123,7 +6157,8 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && text.children.length === 2 && Number(text.firstElementChild.getAttribute("x")) > ${styledText.at[0]}
       && [...document.fonts].some(font => font.family === "Kalam" && font.status === "loaded");
   })()`));
-  // A label can paint a background color behind its writing.
+  // A label can paint a background color behind its writing and draw a border
+  // around its box.
   await pressKey("t", "KeyT", 84);
   await evaluate(cdp, `if (document.getElementById("drawingStylePanel").hidden) document.getElementById("drawingStyleToggle").click()`);
   check("T offers a label background", await evaluate(cdp, `(() => {
@@ -6131,22 +6166,30 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && !document.getElementById("drawingStyleBackground").hidden
       && document.querySelectorAll('[data-shape-style="fill"] .is-swatch').length === 5;
   })()`));
+  check("T offers a label border with a None option", await evaluate(cdp, `(() => {
+    return !document.getElementById("drawingStyleBorder").hidden
+      && document.querySelectorAll('[data-shape-style="border"] .is-swatch').length === 5
+      && Boolean(document.querySelector('[data-shape-style="border"] [aria-label="None"]'));
+  })()`));
   await styleButton("fill", "Amber");
+  await styleButton("border", "Blue");
   await gesture([850, 430]);
   await waitForExpression(cdp, `document.activeElement?.id === "drawingTextEditor"`, PAGE_TIMEOUT_MS);
   await cdp.send("Input.insertText", { text: "Backed label" });
   await pressKey("Enter", "Enter", 13, 2);
   const backedText = (await savedElements()).at(-1);
-  check("text saves its background color", backedText.type === "text"
-    && backedText.style?.fill === "#f0c879", JSON.stringify(backedText));
+  check("text saves its background and border colors", backedText.type === "text"
+    && backedText.style?.fill === "#f0c879" && backedText.style?.border === "#307bd2", JSON.stringify(backedText));
   await cdp.send("Page.reload");
   await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
-  check("a text background paints behind the label", await evaluate(cdp, `(() => {
+  check("a text background and border paint behind the label", await evaluate(cdp, `(() => {
     const label = document.querySelector('[data-element-id="${backedText.id}"]');
     const background = label?.querySelector("rect");
     const text = label?.querySelector("text");
     return label?.tagName === "g" && background?.getAttribute("fill") === "#f0c879"
-      && background.getAttribute("stroke") === null
+      && background.getAttribute("stroke") === "#307bd2"
+      && background.getAttribute("stroke-width") === "2.5"
+      && background.getAttribute("vector-effect") === "non-scaling-stroke"
       && Number(background.getAttribute("width")) > 0 && Number(background.getAttribute("height")) > 0
       && text?.textContent === "Backed label";
   })()`));
@@ -6154,7 +6197,19 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   await gesture([860, 440]);
   await styleButton("fill", "Transparent");
   const clearedText = (await savedElements()).find(({ id }) => id === backedText.id);
-  check("Transparent removes a saved text background", clearedText?.style?.fill === undefined);
+  check("Transparent removes a saved text background", clearedText?.style?.fill === undefined
+    && clearedText?.style?.border === "#307bd2");
+  check("a border without a background still draws its box", await evaluate(cdp, `(() => {
+    const label = document.querySelector('[data-element-id="${backedText.id}"]');
+    const outline = label?.querySelector("rect");
+    return label?.tagName === "g" && outline?.getAttribute("fill") === "none"
+      && outline.getAttribute("stroke") === "#307bd2";
+  })()`));
+  await styleButton("border", "None");
+  const unbordered = (await savedElements()).find(({ id }) => id === backedText.id);
+  check("None removes a saved text border", unbordered?.style?.border === undefined);
+  check("a label with no background or border paints as bare text", await evaluate(cdp, `
+    document.querySelector('[data-element-id="${backedText.id}"]')?.tagName === "text"`));
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await waitForExpression(cdp, "innerWidth === 390", PAGE_TIMEOUT_MS);
   await choose("text");
@@ -6220,6 +6275,24 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   const [imageWidth, imageHeight] = resizedImage.end.map((value, i) => value - resizedImage.start[i]);
   check("corner resizing keeps the image's aspect ratio", imageWidth > movedImage.end[0] - movedImage.start[0]
     && Math.abs(imageWidth / imageHeight - 2) < 0.03);
+  // Alt scales the picture around its centre, so both sides grow together.
+  await gesture(
+    [resizedImage.end[0], resizedImage.end[1]],
+    [resizedImage.end[0] + 150, resizedImage.end[1] + 75], 1,
+  );
+  const centeredImage = (await savedElements()).at(-1);
+  const imageCenterOf = image => image.start.map((value, index) => (value + image.end[index]) / 2);
+  const [resizedCenterX, resizedCenterY] = imageCenterOf(resizedImage);
+  const [centeredCenterX, centeredCenterY] = imageCenterOf(centeredImage ?? resizedImage);
+  const [centeredWidth, centeredHeight] = (centeredImage ?? resizedImage).end
+    .map((value, index) => value - (centeredImage ?? resizedImage).start[index]);
+  check("Alt resizing an image keeps its centre and aspect ratio",
+    Math.abs(centeredCenterX - resizedCenterX) <= 2 && Math.abs(centeredCenterY - resizedCenterY) <= 2
+      && centeredWidth > imageWidth && Math.abs(centeredWidth / centeredHeight - 2) < 0.03,
+    JSON.stringify({ resizedImage, centeredImage }));
+  await pressKey("z", "KeyZ", 90, 2);
+  equal("undo removes the centred image size",
+    JSON.stringify((await savedElements()).find(({ id }) => id === inserted.id)), JSON.stringify(resizedImage));
   await cdp.send("Page.reload");
   await waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
   check("the image reopens with the same pixels and size", await evaluate(cdp, `(() => {
