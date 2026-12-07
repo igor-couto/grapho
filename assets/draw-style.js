@@ -1,15 +1,11 @@
 import { isStyledShape } from "./draw-geometry.js";
+import { DRAWING_STYLE_KEYS } from "./draw-clipboard.js";
 
 const defaults = {
   stroke: null, fill: null, border: null, width: 2, pattern: "solid", roughness: 0, edges: "sharp", opacity: 100,
   route: "straight", start_head: "none", end_head: "arrow", pressure: "uniform",
   font_family: "normal", font_size: "s", text_align: "left",
 };
-const arrowFields = new Set(["route", "start_head", "end_head"]);
-const pencilFields = new Set([undefined, "stroke", "fill", "width", "pressure", "opacity"]);
-const textOnlyFields = new Set(["font_family", "font_size", "text_align"]);
-const textFields = new Set([undefined, "stroke", "fill", "border", "opacity", "layers", ...textOnlyFields]);
-const imageFields = new Set([undefined, "edges", "opacity", "layers"]);
 const headChoices = [["", "Mixed"], ["none", "None"], ["arrow", "Arrow"], ["triangle", "Triangle"], ["bar", "Bar"]];
 const inkColors = [["#d94b58", "Red"], ["#299456", "Green"], ["#307bd2", "Blue"], ["#bf720b", "Amber"]];
 const colors = {
@@ -58,15 +54,14 @@ const choices = {
   ],
 };
 
+// The controls a type offers are the fields the scene schema stores for it (and
+// the renderer paints), so a change always reaches every selected object that
+// can carry the property and never writes a field the store would reject. The
+// layers row is a command rather than a stored field, so every type offers it.
 function supportsStyle(type, key) {
-  if (type === "text") return textFields.has(key);
-  if (type === "image") return imageFields.has(key);
-  if (textOnlyFields.has(key)) return false;
-  if (type === "pencil") return pencilFields.has(key);
-  if (key === "pressure") return false;
-  if (type === "arrow") return key !== "fill" && key !== "edges";
-  if (type === "line") return !arrowFields.has(key);
-  return isStyledShape(type) && !arrowFields.has(key) && (key !== "edges" || type !== "ellipse");
+  const fields = DRAWING_STYLE_KEYS[type];
+  if (!fields) return false;
+  return key === undefined || key === "layers" || fields.includes(key);
 }
 
 function styleGroup(type) {
@@ -111,17 +106,23 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
   const imageActions = document.getElementById("drawingImageActions");
   const slider = document.getElementById("drawingStyleOpacity");
   const readout = document.getElementById("drawingStyleOpacityValue");
+  const selectionCount = document.getElementById("drawingStyleSelectionCount");
   const compact = matchMedia("(max-width: 640px)");
   let openOverride = null;
   const newStyles = { shape: {}, arrow: { route: "curved" }, line: {}, pencil: {}, text: {} };
   const controls = [];
   const customColors = [];
+  const styleRows = [...panel.querySelectorAll("[data-shape-style]")].map(row => ({
+    key: row.dataset.shapeStyle,
+    fieldset: row.closest("fieldset"),
+  }));
 
   function targets(key) {
     const editingText = getEditingText();
-    // Locked objects keep the style they were given when they were locked:
-    // selection covers them so they can be unlocked, but the panel stays off.
-    return (editingText ? [editingText] : selectedElements().filter(item => !item.locked))
+    // A multi-selection is the unit of a style edit: every selected object that
+    // can carry the property changes, locked ones included. Locking protects
+    // geometry and destructive edits, not the colour and look of a selection.
+    return (editingText ? [editingText] : selectedElements())
       .filter(item => supportsStyle(item.type, key));
   }
 
@@ -241,7 +242,12 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     panel.hidden = toggle.hidden || !(openOverride ?? !compact.matches);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (toggle.hidden) return;
-    const editingImage = tool === "select" && selected.length === 1 && selected[0].type === "image";
+    const editingText = getEditingText();
+    const shown = editingText ? [editingText] : selectedElements();
+    selectionCount.hidden = shown.length < 2;
+    selectionCount.textContent = shown.length + " objects selected";
+    const editingImage = tool === "select" && selected.length === 1
+      && selected[0].type === "image" && !selected[0].locked;
     const label = editingImage ? "Image options" : "Shape style";
     toggleLabel.textContent = toggle.title = label;
     toggle.setAttribute("aria-label", label);
@@ -260,11 +266,22 @@ export function createDrawingStyle({ ink, getTool, getElements, selectedElements
     textSize.hidden = !supports("font_size");
     textAlignment.hidden = !supports("text_align");
     layers.hidden = !supports("layers");
-    layers.disabled = !selected.length || Boolean(getEditingText());
+    layers.disabled = !selected.length || Boolean(editingText);
     imageActions.hidden = !editingImage;
     const values = Object.fromEntries(Object.keys(defaults).map(key => [
       key, currentValue(key, selected.filter(item => supportsStyle(item.type, key))),
     ]));
+    // A value that differs across the selection leaves its controls unpressed;
+    // the row says so instead of looking like "nothing is set".
+    const mixed = key => {
+      const candidates = selected.filter(item => supportsStyle(item.type, key));
+      return candidates.length > 1 && currentValue(key, candidates) === undefined;
+    };
+    for (const { key, fieldset } of styleRows) {
+      if (!fieldset || key === "layers") continue;
+      fieldset.toggleAttribute("data-mixed", mixed(key));
+    }
+    arrowheads.toggleAttribute("data-mixed", mixed("start_head") || mixed("end_head"));
     for (const { button, key, value } of controls) {
       if (key !== "layers") button.setAttribute("aria-pressed", String(values[key] === value));
     }

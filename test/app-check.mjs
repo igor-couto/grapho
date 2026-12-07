@@ -5452,6 +5452,7 @@ async function checkDrawings(cdp, base, dataDir, pressKey) {
     return innerWidth === 1280 && Math.abs(view.width / view.height - width / height) < 0.001;
   })()`, PAGE_TIMEOUT_MS);
   await checkDrawingTools(cdp, pressKey, getScene, saved, dataDir);
+  await checkDrawMultiSelection(cdp, base, pressKey);
   await cdp.send("Emulation.clearDeviceMetricsOverride");
   check("browser reports no Draw script errors or policy violations", !cdp.events.slice(eventStart).some(({ method, params }) =>
     method === "Runtime.exceptionThrown" || (method === "Log.entryAdded" && params.entry.source === "security")));
@@ -6021,11 +6022,11 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
     return innerWidth === 1280 && Math.abs(bounds.width / bounds.height - canvas.viewBox.baseVal.width / canvas.viewBox.baseVal.height) < 0.001;
   })()`, PAGE_TIMEOUT_MS);
   await pressKey("p", "KeyP", 80);
-  check("P opens the pencil panel with Pressure and Background", await evaluate(cdp, `(() => {
+  check("P opens the pencil panel with Pressure, Background, and Layers", await evaluate(cdp, `(() => {
     return !document.getElementById("drawingStylePanel").hidden
       && !document.getElementById("drawingStylePressure").hidden
       && !document.getElementById("drawingStyleBackground").hidden
-      && document.getElementById("drawingStyleLayers").hidden
+      && !document.getElementById("drawingStyleLayers").hidden
       && document.getElementById("drawingStylePattern").hidden;
   })()`));
   await styleButton("stroke", "Red");
@@ -6731,6 +6732,164 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
   check("the pasted unlocked copy can be deleted while its locked source stays",
     afterMenuDelete.length === beforeMenuPaste
       && afterMenuDelete.some(({ id, locked }) => id === menuShape.id && locked === true));
+}
+
+// Several selected objects are the unit of a style edit: one click reaches every
+// selected object that can carry the property (locked ones included), and the
+// panel names a value the selection disagrees on. This runs on its own drawing
+// so the gesture checks above stay independent of it.
+async function checkDrawMultiSelection(cdp, base, pressKey) {
+  const rectangleA = "a1111111-1111-4111-8111-111111111111";
+  const rectangleB = "b2222222-2222-4222-8222-222222222222";
+  const textA = "c3333333-3333-4333-8333-333333333333";
+  const textB = "d4444444-4444-4444-8444-444444444444";
+  const documentId = await evaluate(cdp, `(async () => {
+    const id = crypto.randomUUID();
+    const saved = await fetch("/api/documents/" + id + "/drawing?draft=true", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Multi-selection style", version: 19, elements: [
+          { id: "${rectangleA}", type: "rectangle", start: [500, 100], end: [700, 250] },
+          { id: "${rectangleB}", type: "rectangle", start: [800, 100], end: [1000, 250], locked: true },
+          { id: "${textA}", type: "text", at: [500, 400], text: "One" },
+          { id: "${textB}", type: "text", at: [800, 400], text: "Two" },
+        ],
+      }),
+    });
+    if (!saved.ok) throw new Error("multi-selection drawing save failed: " + saved.status);
+    return id;
+  })()`);
+  const url = base + "/doc/" + documentId;
+  const api = base + "/api/documents/" + documentId + "/drawing";
+  const saved = `document.getElementById("drawingStatus")?.textContent === "Saved"`;
+  const waitSaved = () => waitForExpression(cdp, saved, PAGE_TIMEOUT_MS);
+  const scene = async () => (await fetch(api + "?scene=true&version=19").then((response) => response.json())).elements;
+  async function waitLoaded() {
+    await waitForExpression(cdp, `document.getElementById("drawingMain")?.getAttribute("aria-busy") === "false"
+      && document.querySelectorAll("#drawingInk > *").length === 4`, PAGE_TIMEOUT_MS);
+  }
+  async function screenPoint(worldX, worldY) {
+    return evaluate(cdp, `(() => {
+      const canvas = document.getElementById("drawingCanvas");
+      const point = new DOMPoint(${worldX}, ${worldY}).matrixTransform(canvas.getScreenCTM());
+      return { x: point.x, y: point.y };
+    })()`);
+  }
+  async function centerOf(id) {
+    return evaluate(cdp, `(() => {
+      const node = document.querySelector('[data-element-id="${id}"]');
+      const canvas = document.getElementById("drawingCanvas");
+      const box = node.getBBox();
+      const point = new DOMPoint(box.x + box.width / 2, box.y + box.height / 2)
+        .matrixTransform(canvas.getScreenCTM());
+      return { x: point.x, y: point.y };
+    })()`);
+  }
+  async function click(point, modifiers = 0) {
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, modifiers, ...point });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, modifiers, ...point });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  async function selectAll() {
+    await pressKey("a", "KeyA", 65, 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  async function clearSelection() {
+    await click(await screenPoint(1400, 800));
+  }
+  async function style(group, label) {
+    await evaluate(cdp, `document.querySelector('[data-shape-style="${group}"] [aria-label="${label}"]').click()`);
+  }
+  const panel = () => evaluate(cdp, `(() => ({
+    count: document.getElementById("drawingStyleSelectionCount").hidden
+      ? null : document.getElementById("drawingStyleSelectionCount").textContent,
+    borderHidden: document.getElementById("drawingStyleBorder").hidden,
+    widthMixed: document.getElementById("drawingStyleWidth").hasAttribute("data-mixed"),
+    actionHidden: document.getElementById("drawingImageActions").hidden,
+    hidden: document.getElementById("drawingStylePanel").hidden,
+    status: document.getElementById("drawingStatus").textContent,
+  }))()`);
+
+  await cdp.send("Page.navigate", { url });
+  await waitLoaded();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+
+  await selectAll();
+  const selected = await panel();
+  check("a multi-selection counts its objects in the style panel",
+    selected.hidden === false && selected.count === "4 objects selected", JSON.stringify(selected));
+  check("a mixed selection offers the text-only border row", selected.borderHidden === false);
+
+  // A shape property reaches both rectangles; the locked one keeps its flag.
+  await style("width", "Thick");
+  await waitSaved();
+  let elements = await scene();
+  check("one style click changes every selected shape", elements.filter(({ type }) => type === "rectangle")
+    .every(({ style }) => style?.width === 3), JSON.stringify(elements));
+  check("a locked object in the selection is restyled and stays locked",
+    elements.some(({ id, locked, style }) => id === rectangleB && locked === true && style?.width === 3));
+
+  // Border is a text-label field: it changes the labels, leaves the shapes alone,
+  // and must not write a field the scene schema rejects.
+  await style("border", "Blue");
+  await waitSaved();
+  elements = await scene();
+  check("a text border reaches every selected label and only labels",
+    elements.filter(({ type }) => type === "text").every(({ style }) => style?.border === "#307bd2")
+      && elements.filter(({ type }) => type === "rectangle").every(({ style }) => style?.border === undefined),
+    JSON.stringify(elements));
+  check("a shared property saves without a rejected scene",
+    (await panel()).status === "Saved" && await evaluate(cdp, `document.getElementById("drawingError").hidden`));
+
+  // Stroke is shared by every type, so the whole selection takes it.
+  await style("stroke", "Green");
+  await waitSaved();
+  elements = await scene();
+  check("a property every selected type supports changes all four objects",
+    elements.every(({ style }) => style?.stroke === "#299456"), JSON.stringify(elements));
+
+  // A value the selection disagrees on is named instead of silently unpressed.
+  await clearSelection();
+  await click(await centerOf(rectangleA));
+  await style("width", "Thin");
+  await waitSaved();
+  await selectAll();
+  check("a value the selection disagrees on marks its row Mixed", (await panel()).widthMixed === true);
+  await style("width", "Medium");
+  await waitSaved();
+  check("choosing one value clears the mixed mark", (await panel()).widthMixed === false);
+
+  // A shape-only selection has no text border to offer.
+  await clearSelection();
+  await click(await centerOf(rectangleA));
+  await click(await centerOf(rectangleB), 8);
+  const shapesOnly = await panel();
+  check("a shape-only selection hides the text-only border row",
+    shapesOnly.count === "2 objects selected" && shapesOnly.borderHidden === true, JSON.stringify(shapesOnly));
+
+  // A locked object can be restyled on its own, and its geometry stays locked.
+  await clearSelection();
+  await click(await centerOf(rectangleB));
+  check("selecting one locked object still opens its style panel", (await panel()).hidden === false);
+  await style("fill", "Amber");
+  await waitSaved();
+  elements = await scene();
+  check("a locked object saves a style change without losing its lock",
+    elements.some(({ id, locked, style }) => id === rectangleB && locked === true && style?.fill === "#f0c879"),
+    JSON.stringify(elements));
+
+  // Everything selected at once, then one undo takes the whole change back.
+  const beforeFill = (await scene()).map(({ style }) => style?.fill ?? null);
+  await selectAll();
+  await style("fill", "Red");
+  await waitSaved();
+  check("a multi-selection fill saves on every object", (await scene())
+    .every(({ style }) => style?.fill === "#f5a0a4"));
+  await pressKey("z", "KeyZ", 90, 2);
+  await waitSaved();
+  const afterUndo = (await scene()).map(({ style }) => style?.fill ?? null);
+  equal("one undo reverts the whole selection's style change", JSON.stringify(afterUndo), JSON.stringify(beforeFill));
 }
 
 async function checkSpaces(cdp, base, dataDir) {

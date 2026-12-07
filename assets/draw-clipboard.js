@@ -35,8 +35,8 @@ const IMAGE_PREFIXES = [
 ];
 
 // A style field is accepted only when the matching element type can carry it,
-// mirroring ShapeStyle::is_valid_for in src/store/drawing.rs. Field limits are
-// checked by the same table the types share.
+// mirroring ShapeStyle::is_valid_for and TextStyle in src/store/drawing.rs.
+// Field limits are checked by the same table the types share.
 const STYLE_FIELDS = {
   stroke: isHexColor,
   fill: isHexColor,
@@ -54,7 +54,10 @@ const STYLE_FIELDS = {
   font_size: oneOf("s", "m", "l", "xl"),
   text_align: oneOf("left", "center", "right"),
 };
-const STYLE_KEYS = {
+// The style panel in draw-style.js reads this table too, so a control can never
+// offer a field its selected objects cannot store. A border belongs to text
+// labels only: the scene's shape styles have no border.
+export const DRAWING_STYLE_KEYS = {
   rectangle: ["stroke", "fill", "width", "pattern", "roughness", "opacity", "edges"],
   diamond: ["stroke", "fill", "width", "pattern", "roughness", "opacity", "edges"],
   ellipse: ["stroke", "fill", "width", "pattern", "roughness", "opacity"],
@@ -153,7 +156,7 @@ function readStyle(value, type) {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return INVALID;
   const style = {};
-  for (const key of STYLE_KEYS[type]) {
+  for (const key of DRAWING_STYLE_KEYS[type]) {
     if (!Object.hasOwn(value, key) || value[key] === undefined) continue;
     if (!STYLE_FIELDS[key](value[key])) return INVALID;
     style[key] = value[key];

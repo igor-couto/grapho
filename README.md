@@ -132,6 +132,9 @@ Right-click the canvas for the same actions plus **Duplicate**,
 object looks normal until it is selected, and then shows a dashed frame and a
 lock badge; it cannot be moved, resized, rotated, erased, or deleted until the
 badge is clicked.
+Select several objects with Shift+click or by dragging a box, then the style
+panel on the left changes every selected object that supports the property; a
+value the selection disagrees on is marked **Mixed**.
 Paste an image, drag an image file onto the canvas, or use **Add image** to
 embed a picture at its original dimensions and quality. The saved drawing,
 including its embedded images, must fit within 24 MiB.

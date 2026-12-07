@@ -320,8 +320,16 @@ and save. `assets/draw-geometry.js` renders and hit-tests the shapes. The ink
 group paints with an inherited stroke, so a renderer that adds a box-shaped node
 sets its own stroke; a text label with no border paints `none` instead of
 letting the ink outline show. `assets/draw-style.js` handles the shape panel.
-Style and layer changes use the same history as drawing gestures, and layer
-order follows the scene array.
+It offers a property only to the element types whose scene style stores it,
+using `DRAWING_STYLE_KEYS` from `assets/draw-clipboard.js` (the same per-type
+table the clipboard reader enforces), so a control can never write a field the
+store rejects: a border belongs to text labels only. With several objects
+selected, one click changes every selected object that can carry the property,
+as a single undo step, and a value that differs across the selection marks its
+row `Mixed` in the panel (`assets/app.css` draws the suffix); the row above the
+controls counts the selection. Locked objects are restyled like any other
+selection member. Style and layer changes use the same history as drawing
+gestures, and layer order follows the scene array.
 `assets/draw-tools.js` previews pointer gestures and commits each finished
 edit once. Unfinished click-to-draw lines stay in the preview until the user
 finishes or closes the path. Every tool hands the canvas back to Select when
@@ -378,9 +386,9 @@ the resize math around the element's own bounds centre, so flipping twice
 returns the object to exactly the fields it had before. A selected locked object
 paints a dashed frame and one lock badge instead of the resize and rotation
 handles, and clicking the badge unlocks it. Locking protects an object from the
-move, resize, rotate, bend, erase, cut, delete, flip, and style paths while
-still letting it be selected, copied, and duplicated; the style panel ignores
-locked objects, and their cursor does not claim they can be dragged.
+move, resize, rotate, bend, erase, cut, delete, and flip paths while still
+letting it be selected, copied, duplicated, and restyled or reordered by the
+style panel; its cursor does not claim it can be dragged.
 
 The home page shows documents as rows or as grid cards. A grid card leads with a
 miniature of the document's beginning. The miniature is not an image and is not

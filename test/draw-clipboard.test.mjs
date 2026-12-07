@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DRAWING_CLIPBOARD_TYPE, decodeDrawingClipboard, drawingClipboardRoundTrips, drawingClipboardText,
-  encodeDrawingClipboard,
+  DRAWING_CLIPBOARD_TYPE, DRAWING_STYLE_KEYS, decodeDrawingClipboard, drawingClipboardRoundTrips,
+  drawingClipboardText, encodeDrawingClipboard,
 } from "../assets/draw-clipboard.js";
 
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -251,6 +251,24 @@ test("styles are kept only where the element type can carry them", () => {
     type: "rectangle", start: [0, 0], end: [10, 10],
     style: { route: "curved", start_head: "bar", pressure: "hard", font_size: "xl" },
   }).style, undefined);
+});
+
+test("the style panel and the clipboard reader share one per-type table", () => {
+  // draw-style.js offers a control only when this table names the field for the
+  // selected element types, so a property change can never write a field the
+  // store rejects. A border belongs to text labels only.
+  assert.deepEqual(DRAWING_STYLE_KEYS.text, [
+    "stroke", "fill", "border", "font_family", "font_size", "text_align", "opacity",
+  ]);
+  for (const type of ["rectangle", "diamond", "ellipse", "arrow", "line", "pencil", "image"]) {
+    assert.equal(DRAWING_STYLE_KEYS[type].includes("border"), false, type);
+  }
+  for (const key of ["font_family", "font_size", "text_align"]) {
+    assert.equal(DRAWING_STYLE_KEYS.rectangle.includes(key), false, key);
+  }
+  assert.deepEqual(Object.keys(DRAWING_STYLE_KEYS).sort(), [
+    "arrow", "diamond", "ellipse", "image", "line", "pencil", "rectangle", "text",
+  ]);
 });
 
 test("a pencil stroke keeps its samples paired with its points", () => {
