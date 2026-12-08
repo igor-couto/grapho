@@ -315,8 +315,16 @@ async fn draft_page(
 }
 
 async fn editor_page(State(state): State<AppState>, Path(raw_id): Path<String>) -> Response {
-    let Some(id) = parse_document_id(&raw_id) else {
-        return page_not_found();
+    let id = match parse_document_id(&raw_id) {
+        Some(id) => id,
+        // A hand-written Markdown link normally names the body file, as it
+        // would in any other folder of Markdown files. Resolve an unambiguous
+        // name to the document it belongs to, then use the canonical address:
+        // the file's name changes with the title and two Spaces may share one.
+        None => match state.store.document_by_filename(&raw_id).await {
+            Some(id) => return redirect_to(&format!("/doc/{id}")),
+            None => return page_not_found(),
+        },
     };
     match state.store.active_document_kind(id).await {
         Some(DocumentKind::Board) => board_html(),
@@ -6062,6 +6070,133 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn links_that_name_an_unambiguous_markdown_file_open_that_document() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root) = test_app(None).await;
+        let folder = root.join("space-docs");
+        fs::create_dir(&folder).await.unwrap();
+        fs::write(folder.join("game-vision.md"), "# Game vision\n")
+            .await
+            .unwrap();
+        let imported = app
+            .clone()
+            .oneshot(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Malbork", "folder": folder, "import_markdown": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(imported.status(), StatusCode::CREATED);
+        let listing = json_body(app.clone().oneshot(get("/api/documents")).await.unwrap()).await;
+        assert_eq!(listing["documents"][0]["title"], "game-vision");
+        let id = listing["documents"][0]["id"].as_str().unwrap().to_owned();
+
+        // A link written outside Grapho may name the Markdown file. The server
+        // resolves it to the canonical document address.
+        let response = app
+            .clone()
+            .oneshot(get("/doc/game-vision.md"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(location, format!("/doc/{id}"));
+        assert_eq!(
+            app.clone().oneshot(get(&location)).await.unwrap().status(),
+            StatusCode::OK
+        );
+        // The file name is matched the way the filesystem treats it.
+        assert_eq!(
+            app.clone()
+                .oneshot(get("/doc/Game-Vision.MD"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+
+        // A name stops answering for a deleted document, and an unknown file
+        // is still not found.
+        let deleted = app
+            .clone()
+            .oneshot(delete_request(&format!("/api/documents/{id}")))
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        for uri in ["/doc/game-vision.md", "/doc/missing.md"] {
+            assert_eq!(
+                app.clone().oneshot(get(uri)).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_filename_link_that_names_two_documents_is_not_guessed() {
+        use serde_json::json;
+        use tokio::fs;
+
+        let (app, root) = test_app(None).await;
+        let created = app
+            .clone()
+            .oneshot(create_document_request())
+            .await
+            .unwrap();
+        let id = json_body(created).await["id"].as_str().unwrap().to_owned();
+        let saved = app
+            .clone()
+            .oneshot(put_json(
+                &format!("/api/documents/{id}"),
+                json!({ "title": "Notes" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert!(root.join("Notes.md").is_file());
+
+        let folder = root.join("other-space");
+        fs::create_dir(&folder).await.unwrap();
+        fs::write(folder.join("Notes.md"), "Another Notes.\n")
+            .await
+            .unwrap();
+        let imported = app
+            .clone()
+            .oneshot(post_json(
+                "/api/storage/spaces",
+                json!({ "name": "Other", "folder": folder, "import_markdown": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(imported.status(), StatusCode::CREATED);
+
+        // The name belongs to documents in two folders, so it cannot identify
+        // one of them. The canonical UUID links still work.
+        assert_eq!(
+            app.clone()
+                .oneshot(get("/doc/Notes.md"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(get(&format!("/doc/{id}")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
     }
 
     #[tokio::test]

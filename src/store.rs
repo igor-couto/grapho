@@ -809,6 +809,28 @@ impl Store {
             .map(|doc| doc.title.clone())
     }
 
+    /// The active document whose body file carries this name, when exactly one
+    /// does.
+    ///
+    /// A filename is not a document's identity: renaming a document renames its
+    /// file, and two Spaces may each hold a file with the same name. Links and
+    /// other tools written by hand still name the file, so the editor route
+    /// resolves such a name only when it is unambiguous; the document UUID stays
+    /// the canonical address.
+    pub async fn document_by_filename(&self, filename: &str) -> Option<Uuid> {
+        let key = filename_key(filename);
+        let state = self.state.read().await;
+        let mut matches = state
+            .index
+            .documents
+            .iter()
+            .filter(|(_, metadata)| metadata.deleted_at.is_none())
+            .filter(|(_, metadata)| filename_key(&metadata.filename) == key)
+            .map(|(&id, _)| id);
+        let only = matches.next()?;
+        matches.next().is_none().then_some(only)
+    }
+
     pub(crate) async fn contains_active(&self, id: Uuid) -> bool {
         self.active_document_kind(id).await.is_some()
     }
