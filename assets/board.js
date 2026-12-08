@@ -29,6 +29,8 @@ const downloadEdits = document.getElementById("boardDownloadEdits");
 const openDisk = document.getElementById("boardOpenDisk");
 const view = document.getElementById("boardView");
 const description = document.getElementById("boardDescription");
+const toolbar = document.getElementById("boardToolbar");
+const searchInput = document.getElementById("boardSearch");
 const columns = document.getElementById("boardColumns");
 const empty = document.getElementById("boardEmpty");
 const editor = document.getElementById("boardEditor");
@@ -85,6 +87,14 @@ downloadEdits.addEventListener("click", () => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 source.addEventListener("input", queueSave);
+searchInput.addEventListener("input", applyFilter);
+searchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && searchInput.value) {
+    event.preventDefault();
+    searchInput.value = "";
+    applyFilter();
+  }
+});
 library.addEventListener("click", async (event) => {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
       || (!savePromise && !hasChanges())) return;
@@ -125,12 +135,22 @@ deleteDialog.addEventListener("close", () => {
 });
 closeOnBackdropClick(deleteDialog);
 document.addEventListener("keydown", (event) => {
+  if (document.querySelector("dialog[open]")) return;
   if (
     loaded && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-    && event.key.toLowerCase() === "s" && !document.querySelector("dialog[open]")
+    && event.key.toLowerCase() === "s"
   ) {
     event.preventDefault();
     saveBoard();
+    return;
+  }
+  // "/" reaches the card filter, the same key the library search uses. The
+  // rendered board is the only place the field exists, so Markdown mode and a
+  // board without columns keep the key for themselves.
+  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+      && loaded && !editing && !toolbar.hidden && !isTypingTarget(event.target)) {
+    event.preventDefault();
+    searchInput.focus();
   }
 });
 onExtensionsChange(() => {
@@ -321,10 +341,12 @@ function renderBoard() {
   description.innerHTML = renderBoardMarkdown(board.description);
   description.hidden = !board.description;
   empty.hidden = board.columns.length > 0;
-  columns.hidden = !board.columns.length;
+  toolbar.hidden = board.columns.length === 0;
+  columns.hidden = board.columns.length === 0;
   const fragment = document.createDocumentFragment();
   board.columns.forEach((column, index) => fragment.append(renderColumn(column, index)));
   columns.replaceChildren(fragment);
+  applyFilter();
   return board.title;
 }
 
@@ -369,7 +391,48 @@ function renderColumn(column, index) {
     list.append(item);
   }
   section.append(list);
+  // Kept on every column so an active filter can explain an empty one without
+  // adding and removing nodes while the writer types.
+  const noMatches = document.createElement("p");
+  noMatches.className = "board-column-empty";
+  noMatches.textContent = "No matching cards";
+  noMatches.hidden = true;
+  section.append(noMatches);
   return section;
+}
+
+// The card filter is local and synchronous: typing hides or shows the cards
+// already on the page and never changes the Markdown or queues a save. It
+// searches the text the card shows, so **bold** text matches "bold", and every
+// render re-applies it because a save or a drag replaces the card elements.
+function applyFilter() {
+  const query = searchQuery();
+  for (const column of columns.children) {
+    let matches = 0;
+    for (const card of column.querySelectorAll(".board-card")) {
+      const match = cardMatches(card, query);
+      if (card.hidden !== !match) card.hidden = !match;
+      if (match) matches += 1;
+    }
+    const noMatches = column.querySelector(".board-column-empty");
+    if (noMatches) noMatches.hidden = !query || matches > 0;
+  }
+}
+
+function searchQuery() {
+  return searchInput.value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function cardMatches(card, query) {
+  if (!query) return true;
+  const title = card.querySelector("h3")?.textContent ?? "";
+  const details = card.querySelector(".board-markdown")?.textContent ?? "";
+  return (title + " " + details).replace(/\s+/g, " ").toLowerCase().includes(query);
+}
+
+function isTypingTarget(target) {
+  return target instanceof Element
+    && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
 }
 
 function boardButton(className, label) {
@@ -435,11 +498,14 @@ function acceptCardDelete(event) {
 }
 
 // The deleted card's button is gone, so focus moves to whatever now sits in
-// its place: the next card's delete button, or the column's own controls.
+// its place: the next card's delete button, or the column's own controls. A
+// filter can hide that card, so only cards still on screen can take focus.
 function nextCardFocus(column, position) {
   const section = columns.children[column];
   if (!section) return null;
-  return section.querySelector(`.board-card[data-card="${position}"] .board-card-delete`)
+  const visible = [...section.querySelectorAll(".board-card:not([hidden])")];
+  const next = visible.find((card) => Number(card.dataset.card) >= position) ?? visible.at(-1);
+  return next?.querySelector(".board-card-delete")
     ?? section.querySelector(".board-add-card")
     ?? section.querySelector(".board-heading-button");
 }

@@ -4911,6 +4911,74 @@ async function checkBoards(cdp, base, dataDir) {
   })()`);
   equal("all board columns render on desktop", await evaluate(cdp, `document.querySelectorAll(".board-column").length`), 4);
   check("fenced card details render Markdown", await evaluate(cdp, `document.querySelector(".board-card-list li b")?.textContent === "links"`));
+
+  // The card filter narrows the rendered board as the writer types. It hides
+  // only cards, matches the text a card shows (its title and rendered
+  // description), and never touches the Markdown or the save path.
+  const filterCards = async (value) => evaluate(cdp, `(() => {
+    const input = document.getElementById("boardSearch");
+    input.focus();
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  const shownCards = `[...document.querySelectorAll(".board-card:not([hidden])")]
+    .map((card) => card.querySelector("h3").textContent).join(", ")`;
+  check("a board shows a card filter above its columns", await evaluate(cdp, `(() => {
+    const field = document.getElementById("boardSearch");
+    const toolbar = document.getElementById("boardToolbar");
+    const board = document.getElementById("boardColumns");
+    if (!field || !toolbar || !board) return false;
+    return !toolbar.hidden
+      && field.closest(".search-box").getBoundingClientRect().width > 0
+      && toolbar.getBoundingClientRect().bottom <= board.getBoundingClientRect().top + 1
+      && document.getElementById("boardView").contains(toolbar);
+  })()`));
+  await filterCards("review");
+  equal("typing in the card filter hides the cards that do not match", await evaluate(cdp, shownCards), "Review");
+  check("the filter explains the columns it empties", await evaluate(cdp, `(() => {
+    const columns = [...document.querySelectorAll(".board-column")];
+    return columns.length === 4
+      && columns[0].querySelector(".board-column-empty").hidden
+      && columns.slice(1).every((column) => {
+        const note = column.querySelector(".board-column-empty");
+        return note && !note.hidden && note.textContent === "No matching cards";
+      });
+  })()`));
+  check("filtering a board leaves its Markdown untouched", await evaluate(cdp,
+    `document.getElementById("boardSource").value === ${JSON.stringify(markdown)}`));
+  await filterCards("links");
+  equal("the card filter matches a card's rendered description", await evaluate(cdp, shownCards), "Publish");
+  await filterCards("REVIEW");
+  equal("the card filter ignores case", await evaluate(cdp, shownCards), "Review");
+  await filterCards("no such card");
+  check("a filter that matches nothing keeps the columns and explains them", await evaluate(cdp, `(() => {
+    return document.querySelectorAll(".board-column").length === 4
+      && document.querySelectorAll(".board-card:not([hidden])").length === 0
+      && [...document.querySelectorAll(".board-column")].every((column) => {
+        const note = column.querySelector(".board-column-empty");
+        return note && !note.hidden;
+      });
+  })()`));
+  // Switching views replaces every card element, so the filter is re-applied.
+  await filterCards("review");
+  await evaluate(cdp, `document.getElementById("boardMode").click()`);
+  await waitForExpression(cdp, `document.getElementById("boardView").hidden === true`, PAGE_TIMEOUT_MS);
+  await evaluate(cdp, `document.getElementById("boardMode").click()`);
+  await waitForExpression(cdp, `document.getElementById("boardView").hidden === false`, PAGE_TIMEOUT_MS);
+  equal("an active filter survives the board rendering again", await evaluate(cdp, shownCards), "Review");
+  await evaluate(cdp, `document.getElementById("boardSearch").focus()`);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  check("Escape clears the card filter", await evaluate(cdp, `(() => {
+    return document.getElementById("boardSearch").value === ""
+      && document.querySelectorAll(".board-card:not([hidden])").length === 2;
+  })()`));
+  await evaluate(cdp, `document.getElementById("boardSearch").blur(); document.getElementById("boardTitle").focus()`);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "/", code: "Slash", windowsVirtualKeyCode: 191 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "/", code: "Slash", windowsVirtualKeyCode: 191 });
+  equal("/ focuses the card filter on a board", await evaluate(cdp, `document.activeElement?.id`), "boardSearch");
+  await evaluate(cdp, `document.getElementById("boardSearch").blur()`);
+
   await waitForBoardSave(markdown);
   equal("Markdown changes autosave", await readFile(path.join(dataDir, "Launch plan.md"), "utf8"), markdown);
   await evaluate(cdp, `(() => {
@@ -4969,6 +5037,13 @@ async function checkBoards(cdp, base, dataDir) {
       && board.scrollWidth > board.clientWidth
       && document.documentElement.scrollWidth <= innerWidth + 1;
   })()`));
+  check("the card filter fits a 390px board", await evaluate(cdp, `(() => {
+    const field = document.getElementById("boardSearch").closest(".search-box").getBoundingClientRect();
+    return field.width > 0 && field.left >= 0 && field.right <= innerWidth + 1;
+  })()`));
+  await filterCards("review");
+  equal("the card filter narrows a board at 390px", await evaluate(cdp, shownCards), "Review");
+  await filterCards("");
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   const grip = `${nextColumn} .board-card-grip`;
   await evaluate(cdp, `document.querySelector(${JSON.stringify(grip)}).scrollIntoView({block: "nearest", inline: "center", behavior: "instant"})`);

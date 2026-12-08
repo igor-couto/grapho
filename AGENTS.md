@@ -267,6 +267,15 @@ calls `removeBoardCard`, which takes the card and its fenced details out of the
 source. During a drag, the floating card and drop gap are temporary DOM.
 Pointer release over a column commits a single move through the normal save
 path. Keep board source out of the rich editor's HTML-to-Markdown save path.
+
+The filter field above a board's columns narrows the cards as the writer types.
+It is local and synchronous: `board.js`'s `applyFilter` keeps the cards whose
+rendered title or description text contains the phrase, hides the rest, and
+leaves the Markdown and autosave alone. Every render re-applies the current
+query, because a save or a drag replaces the card elements; an empty column says
+no cards match rather than looking like it never had any. `/` focuses the field
+and Esc clears it, the same keys the library search uses.
+
 A document's library card offers Convert to board while the extension is on. The
 conversion is server-side (`POST /api/documents/{id}/board`): it adopts the
 document's Markdown file as board source verbatim and synchronizes its `#` title

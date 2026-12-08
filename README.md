@@ -102,7 +102,9 @@ other files need to be added through the editor.
 Enable **Boards** under **Extensions** in the library menu. **New Document**
 then offers **Document** or **Board**. Click the board title to rename it.
 Add columns and cards, click a card to edit it, or drag cards to reorder or
-move them. Hover a card to reveal its trash icon, which deletes the card after
+move them. The filter field above the columns hides the cards that do not match
+titles or descriptions as you type; press `/` to focus it and Esc to clear it.
+Hover a card to reveal its trash icon, which deletes the card after
 a confirmation. On a touch screen, drag using the grip beside it.
 Choose **Edit Markdown** to edit the source. The first `#` heading supplies
 the board's title.

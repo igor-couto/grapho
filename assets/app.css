@@ -3765,6 +3765,29 @@ html[data-theme="dark"] .toast.is-error {
   font-size: 0.875rem;
 }
 
+/* The card filter reads as a toolbar for the columns just below it, sharing the
+   library's search field. */
+.board-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.board-toolbar .search-box {
+  width: min(302px, 100%);
+  height: 40px;
+}
+
+/* A column an active filter empties says so instead of looking like it never
+   had cards. It is hidden whenever the filter is empty. */
+.board-column-empty {
+  margin: 0;
+  padding: 2px 6px;
+  color: var(--faint);
+  font-size: 0.8125rem;
+}
+
 /* Few columns share the page between them, so a three-column board fills the
    width instead of floating in it. Past the minimum a column never shrinks
    again: the board keeps that size and scrolls sideways instead. */
@@ -4088,6 +4111,11 @@ html[data-theme="dark"] .toast.is-error {
 @media (max-width: 580px) {
   .board-actions {
     gap: 6px;
+  }
+
+  /* The field takes the full width on a phone. */
+  .board-toolbar .search-box {
+    width: 100%;
   }
 }
 

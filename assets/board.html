@@ -40,6 +40,16 @@
     </div>
     <div class="board-view" id="boardView" hidden>
       <div class="board-description board-markdown" id="boardDescription" role="region" aria-label="Board description" tabindex="0" hidden></div>
+      <div class="board-toolbar" id="boardToolbar" hidden>
+        <label class="search-box board-search">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="10.8" cy="10.8" r="6.3" stroke="currentColor" stroke-width="1.7"/>
+            <path d="m15.5 15.5 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+          <input id="boardSearch" type="search" placeholder="Filter cards" autocomplete="off" spellcheck="false" aria-label="Filter cards" aria-controls="boardColumns">
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+      </div>
       <p class="board-tip" id="boardEmpty" hidden>Add a column to start organizing cards.</p>
       <div class="board-columns" id="boardColumns" role="region" aria-label="Board columns" tabindex="0"></div>
     </div>
