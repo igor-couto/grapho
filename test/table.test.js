@@ -409,6 +409,29 @@ test("layout fits columns to the paper and places every cell", async () => {
   );
 });
 
+test("layout clears floating images only where they overlap the table", async () => {
+  const table = emptyTable(2, 1);
+  await open([table]);
+  const original = blockEntry(editor.layout, 0);
+  const firstY = original.top + original.height - 4;
+  const secondY = firstY + 80;
+  const distantY = secondY + original.height + 200;
+  const src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+  const floating = (y) => parseDocument(
+    `<img src="${src}" class="free" data-x="0" data-y="${y}" width="48" height="48" data-width="48">`,
+  )[0];
+
+  // The pictures can appear in any block order after they are dragged.
+  await open([table, floating(secondY), floating(distantY), floating(firstY)]);
+  const placed = blockEntry(editor.layout, 0);
+  const second = blockEntry(editor.layout, 1).image;
+  assert(placed.top > second.y + second.height, "the table clears both overlapping images");
+  assert(placed.top + placed.height <= distantY, "the table stays above the distant image");
+  assertEqual(placed.height, original.height, "clearing the images keeps the table height");
+  assertEqual(placed.table.rows[0].cells[0].top, placed.top, "the first cell moves with the table");
+  assertClose(placed.lines[0].y - placed.top, original.lines[0].y - original.top, 0.01, "the text moves with its cell");
+});
+
 test("the view paints the frame, header wash, rules, and table lines", async () => {
   const table = emptyTable(3, 1);
   table.rows[0][0] = [{ text: "Name" }];

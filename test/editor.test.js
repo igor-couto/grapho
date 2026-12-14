@@ -1340,6 +1340,49 @@ test("images: dragging and resizing the selected image can be undone", async () 
   );
 });
 
+test("images: dragging and resizing a pasted picture leave a distant table in place", async () => {
+  const picture = document.createElement("canvas");
+  picture.width = 160;
+  picture.height = 80;
+  const src = picture.toDataURL("image/png");
+  cacheImageSize(src, { width: picture.width, height: picture.height });
+  const table = "<table><tr><th>Earlier table</th></tr><tr><td>Keep this row in place</td></tr></table>";
+  const paragraphs = 18;
+  await load(table + "<p>Text between the table and the image.</p>".repeat(paragraphs)
+    + "<p></p>" + "<p>Text after the image.</p>".repeat(12), 620);
+  const tableTop = entry(0).top;
+  const index = paragraphs + 1;
+  editor.collapseTo({ block: index, offset: 0 });
+  assert(pasteClipboard(`<img src="${src}" width="${picture.width}" height="${picture.height}">`, ""), "the clipboard picture is pasted");
+  const start = entry(index).image;
+  window.scrollBy({ top: rootRect().top + start.y - 180, behavior: "instant" });
+  await settle();
+
+  const assertPlacement = (x, y, width, action) => {
+    const picture = entry(index).image;
+    assertClose(picture.x, x, 1, `${action} keeps the intended horizontal position`);
+    assertClose(picture.y, y, 1, `${action} keeps the intended vertical position`);
+    assertClose(picture.width, width, 1, `${action} keeps the intended width`);
+    assertEqual(entry(0).top, tableTop, `${action} leaves the earlier table in its original position`);
+  };
+
+  pointerDown(start.x + 30, start.y + 30);
+  pointerMove(start.x + 50, start.y + 50);
+  pointerUp(start.x + 50, start.y + 50);
+  assertPlacement(start.x + 20, start.y + 20, start.width, "dragging");
+  editor.undo();
+
+  const handleX = start.x + start.width;
+  const handleY = start.y + start.height;
+  pointerDown(handleX, handleY);
+  pointerMove(handleX + 40, handleY + 20);
+  pointerUp(handleX + 40, handleY + 20);
+  assertPlacement(start.x, start.y, start.width + 40, "resizing");
+
+  editor.setDocument(parseDocument(serializeDocument(editor.getDocument())));
+  assertPlacement(start.x, start.y, start.width + 40, "reopening");
+});
+
 test("images: holding Shift while dragging locks the move to one axis", async () => {
   const src =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";

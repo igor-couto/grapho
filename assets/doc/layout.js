@@ -1057,7 +1057,7 @@ function layoutCellLines(facet, width, x, startOffset) {
   return { lines, height: y };
 }
 
-function layoutTable(block, columnWidth, top) {
+function layoutTable(block, columnWidth, top, obstaclesByTop) {
   const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [[]];
   const columnCount = Math.max(1, tableColumnCount(block));
   const ranges = tableCellRanges(block);
@@ -1071,9 +1071,8 @@ function layoutTable(block, columnWidth, top) {
   }
   const columns = tableColumns(naturals, columnWidth);
 
-  const lines = [];
   const laidRows = [];
-  let y = top;
+  let height = 0;
   let rangeIndex = 0;
 
   for (let row = 0; row < rows.length; row += 1) {
@@ -1093,8 +1092,6 @@ function layoutTable(block, columnWidth, top) {
         column,
         x: entry.x,
         width: entry.width,
-        top: y,
-        height: 0,
         offsetStart: range.start,
         offsetEnd: range.end,
         lines: cell.lines,
@@ -1102,20 +1099,40 @@ function layoutTable(block, columnWidth, top) {
       });
     }
 
-    for (const cell of cellLayouts) {
-      cell.height = rowHeight;
+    laidRows.push({ row, height: rowHeight, cells: cellLayouts });
+    height += rowHeight;
+  }
+
+  // The table spans the column. Clear images only where they intersect its
+  // measured height, including any it meets after moving down.
+  for (const obstacle of obstaclesByTop) {
+    if (obstacle.y >= top + height) {
+      break;
+    }
+    const bottom = obstacle.y + obstacle.height;
+    if (bottom > top) {
+      top = bottom + IMAGE_GAP;
+    }
+  }
+
+  const lines = [];
+  let y = top;
+  for (const row of laidRows) {
+    row.top = y;
+    for (const cell of row.cells) {
+      cell.top = y;
+      cell.height = row.height;
       for (const line of cell.lines) {
         line.y += y + TABLE_PAD_Y;
         lines.push(line);
       }
     }
-    laidRows.push({ row, top: y, height: rowHeight, cells: cellLayouts });
-    y += rowHeight;
+    y += row.height;
   }
 
   return {
     top,
-    height: y - top,
+    height,
     lines,
     table: { x: 0, y: top, width: columnWidth, columns, rows: laidRows },
   };
@@ -1327,6 +1344,7 @@ function layoutPass(blocks, columnWidth, obstacles, pinned) {
   let previousAfter = 0;
   let maxImageBottom = 0;
   let obstacleIndex = 0;
+  let tableObstacles;
 
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index];
@@ -1418,26 +1436,19 @@ function layoutPass(blocks, columnWidth, obstacles, pinned) {
       continue;
     }
 
-    // A table spans the paper, so it cannot be narrowed around a floating
-    // image; it starts below any image it would otherwise overlap.
     if (block.type === "table") {
-      let tableTop = y;
-      for (const obstacle of obstacles) {
-        const bottom = obstacle.y + obstacle.height;
-        if (bottom > tableTop) {
-          tableTop = bottom + IMAGE_GAP;
-        }
-      }
-      const table = layoutTable(block, columnWidth, tableTop);
+      // Keep the original order for matching pinned images to their blocks.
+      tableObstacles ??= obstacles.slice().sort((a, b) => a.y - b.y);
+      const table = layoutTable(block, columnWidth, y, tableObstacles);
       laid.push({
         block,
         index,
-        top: tableTop,
+        top: table.top,
         height: table.height,
         lines: table.lines,
         table: table.table,
       });
-      y = tableTop + table.height;
+      y = table.top + table.height;
       previousAfter = style.after;
       continue;
     }
