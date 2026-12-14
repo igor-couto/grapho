@@ -183,31 +183,24 @@ async function originalImage(src, alt) {
   return { src, alt, width: image.naturalWidth, height: image.naturalHeight };
 }
 
-const DRAWING_SIZE_ERROR = "This image would exceed the drawing's 24 MiB save limit.";
-
-export async function prepareDrawingImage(file, maxDataUrlLength) {
+export async function prepareDrawingImage(file) {
   checkImageType(file);
-  const prefixLength = `data:${file.type};base64,`.length;
-  if (prefixLength + 4 * Math.ceil(file.size / 3) > maxDataUrlLength) {
-    throw new Error(DRAWING_SIZE_ERROR);
-  }
   return originalImage(await readImageFile(file), imageAltFromName(file.name));
 }
 
-export function prepareClipboardImage(clipboard, maxDataUrlLength) {
+export function prepareClipboardImage(clipboard) {
   const file = [...clipboard.files].find(item => item.type.startsWith("image/"));
-  if (file) return prepareDrawingImage(file, maxDataUrlLength);
+  if (file) return prepareDrawingImage(file);
 
   const html = clipboard.getData("text/html");
   if (!html) return null;
-  // Clipboard HTML stays inert. Only a bounded, embedded bitmap is decoded.
+  // Clipboard HTML stays inert. Only an embedded bitmap is decoded.
   const template = document.createElement("template");
   template.innerHTML = html;
   for (const image of template.content.querySelectorAll("img[src]")) {
     const src = image.getAttribute("src");
     const match = /^data:(image\/[a-z]+);base64,/.exec(src);
     if (!match || !IMAGE_TYPE.test(match[1])) continue;
-    if (src.length > maxDataUrlLength) return Promise.reject(new Error(DRAWING_SIZE_ERROR));
     const data = src.slice(match[0].length);
     try {
       if (!data || btoa(atob(data)) !== data) continue;

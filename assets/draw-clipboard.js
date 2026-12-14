@@ -15,15 +15,8 @@ const FORMAT_VERSION = 1;
 const MAX_COORDINATE = 65535; // The scene's DRAWING_COORDINATE_LIMIT.
 const MAX_ALT_LENGTH = 160;
 const MAX_LINK_LENGTH = 2048;
-const MAX_IMAGE_SOURCE_LENGTH = 24 * 1024 * 1024;
 const TEXT_SCALE_MIN = 0.25;
 const TEXT_SCALE_MAX = 16;
-// The drawing request's body limit, which is the size bound the store has. The
-// reader adds no per-element caps of its own: a selection the store accepts has
-// to paste back unchanged however many elements it holds or however long its
-// labels are.
-const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
-
 const INVALID = Symbol("invalid");
 const SHAPE_TYPES = new Set(["rectangle", "diamond", "ellipse"]);
 const IMAGE_PREFIXES = [
@@ -286,8 +279,7 @@ function readImage(raw) {
   const start = readPoint(raw.start);
   const end = readPoint(raw.end);
   if (!start || !end || start[0] >= end[0] || start[1] >= end[1]) return null;
-  if (typeof raw.src !== "string" || raw.src.length > MAX_IMAGE_SOURCE_LENGTH
-      || !isEmbeddedImage(raw.src)) {
+  if (typeof raw.src !== "string" || !isEmbeddedImage(raw.src)) {
     return null;
   }
   const alt = raw.alt === undefined ? "" : raw.alt;
@@ -338,8 +330,8 @@ export function encodeDrawingClipboard(elements) {
 // Read a drawing payload from the clipboard. Malformed bytes and elements the
 // store would reject are left out, so a stale or hostile payload can still
 // paste the part of itself the editor can represent.
-export function decodeDrawingClipboard(text, maxBytes = DEFAULT_MAX_BYTES) {
-  if (typeof text !== "string" || !text || text.length > maxBytes || utf8Length(text) > maxBytes) {
+export function decodeDrawingClipboard(text) {
+  if (typeof text !== "string" || !text) {
     return null;
   }
   let payload;
@@ -358,8 +350,8 @@ export function decodeDrawingClipboard(text, maxBytes = DEFAULT_MAX_BYTES) {
 
 // Whether a written payload can be read back in full. A cut deletes the objects
 // afterwards, so it may only go ahead when a paste would rebuild every element.
-export function drawingClipboardRoundTrips(text, count, maxBytes = DEFAULT_MAX_BYTES) {
-  return decodeDrawingClipboard(text, maxBytes)?.length === count;
+export function drawingClipboardRoundTrips(text, count) {
+  return decodeDrawingClipboard(text)?.length === count;
 }
 
 // The plain-text flavor carries the writing in the selection, so a copied

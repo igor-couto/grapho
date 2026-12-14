@@ -89,6 +89,26 @@
         <p class="storage-status storage-folder-status" id="spaceStatus" role="status"></p>
       </section>
 
+      <section class="storage-section" aria-labelledby="drawingLimitTitle">
+        <h2 id="drawingLimitTitle">Drawings</h2>
+        <p class="storage-intro" id="drawingLimitHint">The limit applies to the whole drawing, including embedded images. Drawings are unlimited by default.</p>
+        <form id="drawingLimitForm" aria-describedby="drawingLimitHint" hidden>
+          <label class="space-import">
+            <input id="drawingLimitEnabled" type="checkbox" aria-controls="drawingLimitField">
+            <span>Limit drawing size</span>
+          </label>
+          <label class="field" id="drawingLimitField" hidden>
+            <span>Maximum save size (MiB)</span>
+            <input id="drawingLimitInput" type="number" min="1" step="1" required disabled>
+          </label>
+          <div class="storage-actions">
+            <button class="button button-primary" type="submit" id="drawingLimitSave">Save drawing limit</button>
+            <p class="storage-status" id="drawingLimitStatus" role="status"></p>
+          </div>
+        </form>
+        <p class="storage-locked" id="drawingLimitLocked" hidden>Grapho can't remember a drawing limit on this system.</p>
+      </section>
+
       <section class="storage-section backups" aria-labelledby="backupsTitle">
         <h2 id="backupsTitle">Backups</h2>
         <p class="backups-intro">Each backup mirrors your library. Saving replaces the copy, deleting removes it, and restoring a document from Recently deleted copies it again.</p>

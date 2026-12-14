@@ -295,7 +295,10 @@ Version 7 styles pencil strokes and stores their pressure samples. Version 8
 styles text with three font presets. Version 9 embeds imported images in the
 scene. Draw embeds the supplied bitmap bytes and places one scene unit per
 source pixel, including for clipboard and drop imports. The whole drawing
-request is limited to 24 MiB.
+request is unlimited by default. The Storage page can set a server-wide limit
+in MiB, persisted in `config.json`. The drawing save route enforces that
+limit on the full request, including embedded images, and reports it in the
+editor while retaining unsaved edits.
 Version 10 allows signed coordinates so the area exposed by panning is drawable.
 Version 11 stores the canvas pattern. Drawings without a background field use
 dots. Version 12 stores optional background and pattern colors. Each omitted
@@ -374,8 +377,7 @@ drawing is centred in the view. The reader checks that JSON against the same
 rules as `src/store/drawing.rs`, because another page can write any clipboard
 type: a field or element the store would reject is dropped before it can make
 the drawing unsavable. Those store rules are the only schema the reader
-enforces; it adds no per-element caps of its own, because the drawing request's
-byte limit already bounds the payload and a selection the store accepts has to
+enforces; it adds no byte cap of its own, so a selection the store accepts can
 paste back unchanged. A cut removes the objects only after the payload it wrote
 decodes back to the whole selection; otherwise it leaves the scene and the
 clipboard alone. Locked objects are never cut, and a pasted or duplicated copy

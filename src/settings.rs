@@ -17,6 +17,9 @@ use uuid::Uuid;
 
 use crate::store::{replace_file, INDEX_FILE};
 
+pub const BYTES_PER_MIB: usize = 1024 * 1024;
+pub const MAX_DRAWING_LIMIT_MIB: usize = usize::MAX / BYTES_PER_MIB;
+
 /// Which rule picked the data directory, so the storage page can explain it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,13 +31,15 @@ pub enum Source {
 }
 
 /// Everything Grapho remembers between runs. The file stays small and
-/// human-readable: a folder, and the backup connectors that mirror it.
+/// human-readable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backups: Vec<BackupLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing_limit_mib: Option<usize>,
 }
 
 /// One backup connector.
@@ -238,7 +243,17 @@ pub fn read(file: &Path) -> Settings {
         .map(|entries| entries.iter().filter_map(backup_from_json).collect())
         .unwrap_or_default();
 
-    Settings { data_dir, backups }
+    let drawing_limit_mib = value
+        .get("drawing_limit_mib")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| (1..=MAX_DRAWING_LIMIT_MIB).contains(limit));
+
+    Settings {
+        data_dir,
+        backups,
+        drawing_limit_mib,
+    }
 }
 
 /// JSON readers reject a leading byte order mark, which some Windows editors
@@ -485,12 +500,14 @@ mod tests {
         let settings = Settings {
             data_dir: Some(chosen.clone()),
             backups: vec![folder.clone(), ssh.clone()],
+            drawing_limit_mib: Some(64),
         };
         write(&file, &settings).await.unwrap();
 
         let loaded = read(&file);
         assert_eq!(loaded.data_dir, Some(chosen));
         assert_eq!(loaded.backups, vec![folder, ssh]);
+        assert_eq!(loaded.drawing_limit_mib, Some(64));
 
         std::fs::write(&file, b"{ not json").unwrap();
         assert_eq!(read(&file), Settings::default(), "a broken file is ignored");

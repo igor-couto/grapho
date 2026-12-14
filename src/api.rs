@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -79,9 +80,11 @@ pub struct AppState {
     pub secrets: Arc<Secrets>,
     /// Sign-ins waiting for Google to redirect back.
     oauth: Arc<OAuthStore>,
-    /// Settings are one small file edited by two or three rare actions, so a
-    /// single lock keeps their read-modify-write cycles from losing each other.
+    /// Settings updates share one file, so a single lock protects their
+    /// read-modify-write cycles.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Zero means unlimited. Drawing saves read this without opening the settings file.
+    drawing_limit_mib: Arc<AtomicUsize>,
 }
 
 pub struct ServerOptions {
@@ -93,6 +96,11 @@ pub struct ServerOptions {
 }
 
 pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOptions) -> Router {
+    let drawing_limit_mib = options
+        .settings_file
+        .as_deref()
+        .and_then(|file| settings::read(file).drawing_limit_mib)
+        .unwrap_or_default();
     let state = AppState {
         store,
         auth,
@@ -103,6 +111,7 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         secrets: options.secrets,
         oauth: Arc::new(OAuthStore::new()),
         settings_lock: Arc::new(tokio::sync::Mutex::new(())),
+        drawing_limit_mib: Arc::new(AtomicUsize::new(drawing_limit_mib)),
     };
 
     // Everything that can read or change a document belongs on this router. A
@@ -122,6 +131,10 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         .route("/storage", get(storage_page))
         .route("/shortcuts", get(shortcuts_page))
         .route("/api/storage", get(get_storage).put(update_storage))
+        .route(
+            "/api/storage/drawing-limit",
+            put(update_drawing_limit).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/storage/spaces", post(add_space))
         .route("/api/storage/spaces/{id}", put(update_space))
         // A Space with its own folder can take in Markdown written outside
@@ -164,7 +177,10 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         )
         .route(
             "/api/documents/{id}/drawing",
-            get(get_drawing).put(save_drawing),
+            get(get_drawing).merge(put(save_drawing).layer(middleware::from_fn_with_state(
+                state.clone(),
+                limit_drawing_body,
+            ))),
         )
         .route("/api/documents/{id}/title", get(get_document_title))
         // A copy is a new document, so it is created with POST under its source.
@@ -670,6 +686,31 @@ struct DrawingSelection {
     version: Option<u32>,
 }
 
+async fn limit_drawing_body(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let limit = state.drawing_limit_mib.load(Ordering::Relaxed);
+    if limit == 0 {
+        DefaultBodyLimit::disable().apply(&mut request);
+        return next.run(request).await;
+    }
+
+    DefaultBodyLimit::max(limit * settings::BYTES_PER_MIB).apply(&mut request);
+    let response = next.run(request).await;
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return ApiError {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: format!(
+                "This drawing exceeds the {limit} MiB save limit. Remove some content or change the limit in Storage, then retry."
+            ),
+        }
+        .into_response();
+    }
+    response
+}
+
 async fn get_drawing(
     State(state): State<AppState>,
     Path(raw_id): Path<String>,
@@ -987,6 +1028,8 @@ struct StorageView {
     editable: bool,
     documents: usize,
     bytes: u64,
+    drawing_limit_mib: Option<usize>,
+    drawing_limit_editable: bool,
     /// Absent when the platform or the folder cannot answer.
     disk: Option<disk::DiskSpace>,
     spaces: Vec<SpaceStorageView>,
@@ -1042,6 +1085,11 @@ async fn storage_view(state: &AppState) -> StorageView {
         editable: state.data_dir_source != Source::Environment && state.settings_file.is_some(),
         documents: usage.documents,
         bytes: usage.bytes,
+        drawing_limit_mib: std::num::NonZeroUsize::new(
+            state.drawing_limit_mib.load(Ordering::Relaxed),
+        )
+        .map(std::num::NonZeroUsize::get),
+        drawing_limit_editable: state.settings_file.is_some(),
         disk: disk::space_for(&path),
         imported_documents: None,
         spaces: state
@@ -1064,6 +1112,42 @@ async fn storage_view(state: &AppState) -> StorageView {
 
 async fn get_storage(State(state): State<AppState>) -> Json<StorageView> {
     Json(storage_view(&state).await)
+}
+
+#[derive(Deserialize)]
+struct DrawingLimitRequest {
+    // Require an explicit null to turn the limit off.
+    #[serde(deserialize_with = "Option::deserialize")]
+    limit_mib: Option<usize>,
+}
+
+async fn update_drawing_limit(
+    State(state): State<AppState>,
+    Json(payload): Json<DrawingLimitRequest>,
+) -> Result<StatusCode, ApiError> {
+    if payload
+        .limit_mib
+        .is_some_and(|limit| !(1..=settings::MAX_DRAWING_LIMIT_MIB).contains(&limit))
+    {
+        return Err(ApiError::bad_request(format!(
+            "Enter a drawing limit between 1 and {} MiB.",
+            settings::MAX_DRAWING_LIMIT_MIB
+        )));
+    }
+    let file = state.settings_file.as_deref().ok_or_else(|| {
+        ApiError::bad_request("Grapho can't remember a drawing limit on this system.")
+    })?;
+
+    let _guard = state.settings_lock.lock().await;
+    let mut saved = settings::read(file);
+    saved.drawing_limit_mib = payload.limit_mib;
+    settings::write(file, &saved).await.map_err(|error| {
+        ApiError::server_error(format!("Grapho couldn't save the drawing limit: {error}"))
+    })?;
+    state
+        .drawing_limit_mib
+        .store(payload.limit_mib.unwrap_or_default(), Ordering::Relaxed);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -5507,8 +5591,73 @@ mod tests {
         assert_eq!(body["editable"], true);
         assert_eq!(body["documents"], 0);
         assert_eq!(body["bytes"], 0);
+        assert_eq!(body["drawing_limit_mib"], serde_json::Value::Null);
+        assert_eq!(body["drawing_limit_editable"], true);
 
         let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn drawing_saves_follow_the_optional_storage_limit() {
+        use serde_json::json;
+
+        let (app, directory) = test_app(None).await;
+        let path = format!("/api/documents/{}/drawing", Uuid::new_v4());
+        let draft_path = format!("{path}?draft=true");
+        let limit_path = "/api/storage/drawing-limit";
+        let mut scene = json!({
+            "title": "Large drawing", "version": 19, "elements": [{
+                "id": Uuid::new_v4(), "type": "image", "start": [0, 0], "end": [1, 1],
+                "src": format!("data:image/png;base64,{}", "A".repeat(BODY_LIMIT_BYTES))
+            }]
+        });
+        let send = async |request| app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            send(put_json(&draft_path, scene.clone())).await.status(),
+            StatusCode::OK
+        );
+
+        for invalid in [json!({}), json!({"limit_mib": 0})] {
+            assert!(send(put_json(limit_path, invalid))
+                .await
+                .status()
+                .is_client_error());
+        }
+        assert_eq!(
+            send(put_json(limit_path, json!({"limit_mib": 1})))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let storage = json_body(send(get("/api/storage")).await).await;
+        assert_eq!(storage["drawing_limit_mib"], 1);
+        scene["title"] = json!("Updated drawing");
+        let rejected = send(put_json(&path, scene.clone())).await;
+        assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(json_body(rejected).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("1 MiB"));
+        let title_path = path.replace("/drawing", "/title");
+        assert_eq!(
+            json_body(send(get(&title_path)).await).await,
+            "Large drawing"
+        );
+
+        let (restarted, _) = test_app_for_directory(&directory, None, Drive::new()).await;
+        let send = async |request| restarted.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            send(put_json(&path, scene.clone())).await.status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            send(put_json(limit_path, json!({"limit_mib": null})))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(send(put_json(&path, scene)).await.status(), StatusCode::OK);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
     #[tokio::test]

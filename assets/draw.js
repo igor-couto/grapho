@@ -7,7 +7,6 @@ import { prepareClipboardImage, prepareDrawingImage } from "./doc/image.js";
 const DEFAULT_TITLE = "Untitled drawing";
 const DEFAULT_BACKGROUND = { pattern: "dots", color: null, patternColor: null };
 const SCENE_VERSION = 19;
-const MAX_DRAWING_REQUEST = 24 * 1024 * 1024; // Match the API body limit.
 const HISTORY_LIMIT = 100;
 const library = document.getElementById("drawingLibraryLink");
 const titleInput = document.getElementById("drawingTitle");
@@ -164,8 +163,7 @@ function writeDrawingSelection(clipboard, requireRoundTrip = false, selected = t
   // Check before touching the clipboard or the scene, so a refused cut leaves
   // both alone. A copy still writes the plain-text and picture flavors when the
   // private one would not read back.
-  if (requireRoundTrip
-      && !drawingClipboardRoundTrips(payload, selected.length, MAX_DRAWING_REQUEST)) {
+  if (requireRoundTrip && !drawingClipboardRoundTrips(payload, selected.length)) {
     return false;
   }
   clipboard.setData(DRAWING_CLIPBOARD_TYPE, payload);
@@ -194,14 +192,14 @@ document.addEventListener("paste", event => {
     event.preventDefault();
     return;
   }
-  const image = prepareClipboardImage(event.clipboardData, MAX_DRAWING_REQUEST);
+  const image = prepareClipboardImage(event.clipboardData);
   if (!image) return;
   event.preventDefault();
   importPreparedImage(image);
 });
 
 function pasteDrawingPayload(payload) {
-  const elements = decodeDrawingClipboard(payload, MAX_DRAWING_REQUEST);
+  const elements = decodeDrawingClipboard(payload);
   if (!elements) return false;
   // Pasting the same selection again steps down and right instead of putting
   // every copy on the same spot.
@@ -212,13 +210,14 @@ function pasteDrawingPayload(payload) {
   }
   lastClipboardPayload = payload;
   activateTool("select");
+  imageError.hidden = true;
   tools.pasteElements(elements, 16 * pasteCount);
   return true;
 }
 
 function importImage(file, placement) {
   if (!file || !loaded || imageImport) return;
-  importPreparedImage(prepareDrawingImage(file, MAX_DRAWING_REQUEST), placement);
+  importPreparedImage(prepareDrawingImage(file), placement);
 }
 
 async function importPreparedImage(preparation, placement) {
@@ -597,17 +596,6 @@ function commitEdit(next) {
   }
   const before = elements.slice(start, end);
   const after = next.slice(start, nextEnd);
-  if (after.some(element => element.type === "image")) {
-    const oldIds = new Set(before.map(({ id }) => id));
-    if (after.some(element => element.type === "image" && !oldIds.has(element.id))) {
-      const payload = JSON.stringify(drawingSnapshot(next));
-      if (new Blob([payload]).size > MAX_DRAWING_REQUEST) {
-        showImageError("Adding this image would exceed the drawing's 24 MiB save limit.");
-        return false;
-      }
-      imageError.hidden = true;
-    }
-  }
   recordEdit({ start, before, after });
   applyScene(next);
   return true;
@@ -772,11 +760,11 @@ function queueSave() {
   updateSaveStatus();
 }
 
-function drawingSnapshot(next = elements) {
+function drawingSnapshot() {
   return {
     title,
     version: SCENE_VERSION,
-    elements: next,
+    elements,
     background: background.pattern,
     background_color: background.color ?? undefined,
     pattern_color: background.patternColor ?? undefined,
@@ -839,8 +827,8 @@ async function requestDrawing(target, drawing) {
     throw new Error("Couldn't reach Grapho. Check that the server is still running.");
   }
   if (!response.ok) {
-    if (response.status === 413) throw new Error("This drawing is too large to save.");
     const error = await response.json().catch(() => null);
+    if (response.status === 413) throw new Error(error?.error || "This drawing is too large to save.");
     throw new Error(error?.error || (drawing ? "Couldn't save this drawing." : "Couldn't open this drawing."));
   }
   return response.json();

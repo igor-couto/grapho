@@ -29,6 +29,13 @@
     free: document.getElementById("storageFree"),
     bar: document.getElementById("storageBar"),
     barFill: document.getElementById("storageBarFill"),
+    drawingLimitForm: document.getElementById("drawingLimitForm"),
+    drawingLimitEnabled: document.getElementById("drawingLimitEnabled"),
+    drawingLimitField: document.getElementById("drawingLimitField"),
+    drawingLimitInput: document.getElementById("drawingLimitInput"),
+    drawingLimitSave: document.getElementById("drawingLimitSave"),
+    drawingLimitStatus: document.getElementById("drawingLimitStatus"),
+    drawingLimitLocked: document.getElementById("drawingLimitLocked"),
     spaceAdd: document.getElementById("spaceAdd"),
     spaceList: document.getElementById("spaceList"),
     spaceStatus: document.getElementById("spaceStatus"),
@@ -712,9 +719,42 @@
     window.history.replaceState({}, "", window.location.pathname);
   }
 
+  function syncDrawingLimitControls(busy) {
+    var enabled = els.drawingLimitEnabled.checked;
+    els.drawingLimitField.hidden = !enabled;
+    els.drawingLimitInput.disabled = busy || !enabled;
+    els.drawingLimitEnabled.disabled = busy;
+    els.drawingLimitSave.disabled = busy;
+  }
+
+  async function saveDrawingLimit(event) {
+    event.preventDefault();
+    var limit = els.drawingLimitEnabled.checked ? els.drawingLimitInput.valueAsNumber : null;
+    if (limit !== null && !Number.isSafeInteger(limit)) {
+      showStatus(els.drawingLimitStatus, "Enter a whole number of MiB.", "error");
+      return;
+    }
+    syncDrawingLimitControls(true);
+    showStatus(els.drawingLimitStatus, "Saving…", null);
+    try {
+      await request("/api/storage/drawing-limit", { method: "PUT", body: { limit_mib: limit } });
+      showStatus(els.drawingLimitStatus, limit === null ? "Drawings are unlimited." : "Drawing limit saved.", "done");
+    } catch (error) {
+      showStatus(els.drawingLimitStatus, error.userMessage || "Couldn't save the drawing limit.", "error");
+    } finally {
+      syncDrawingLimitControls(false);
+    }
+  }
+
   async function load() {
     try {
-      render(await request("/api/storage"));
+      var data = await request("/api/storage");
+      render(data);
+      els.drawingLimitForm.hidden = !data.drawing_limit_editable;
+      els.drawingLimitLocked.hidden = data.drawing_limit_editable;
+      els.drawingLimitEnabled.checked = data.drawing_limit_mib != null;
+      els.drawingLimitInput.value = data.drawing_limit_mib ?? "";
+      syncDrawingLimitControls(false);
       showConnectedNotice();
     } catch (error) {
       els.path.textContent = "Couldn't read the data folder.";
@@ -733,6 +773,12 @@
   if (els.edit) {
     els.edit.addEventListener("click", openFolderDialog);
   }
+
+  els.drawingLimitForm.addEventListener("submit", saveDrawingLimit);
+  els.drawingLimitForm.addEventListener("input", function () {
+    syncDrawingLimitControls(false);
+    showStatus(els.drawingLimitStatus, "", null);
+  });
 
   els.spaceAdd.addEventListener("click", function () {
     openSpaceDialog(null, els.spaceAdd);

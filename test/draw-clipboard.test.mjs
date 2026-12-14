@@ -91,9 +91,6 @@ test("the reader drops bytes it cannot understand and keeps the rest", () => {
     { type: "unknown" },
   ]));
   assert.deepEqual(kept, [{ type: "rectangle", start: [0, 0], end: [10, 10] }]);
-  assert.equal(decodeDrawingClipboard(payload([{ type: "text", at: [0, 0], text: "x" }]), 10), null);
-  // The byte limit is the API's body limit, so multi-byte text counts in bytes.
-  assert.equal(decodeDrawingClipboard("é".repeat(60), 100), null);
 });
 
 test("an element is rebuilt from the known fields only", () => {
@@ -200,8 +197,6 @@ test("a label keeps its writing, its background, its scale, and a style every re
 });
 
 test("a label the store accepts round-trips however long it is", () => {
-  // src/store/drawing.rs has no label-length rule; the drawing request's byte
-  // limit is the only bound, so the reader must not add one of its own.
   const text = "a".repeat(100001);
   assert.deepEqual(decodeOne({ type: "text", at: [2, 3], text }), {
     type: "text", at: [2, 3], text,
@@ -211,11 +206,18 @@ test("a label the store accepts round-trips however long it is", () => {
 });
 
 test("a scene with more elements than the clipboard used to allow round-trips", () => {
-  // The store bounds a scene by the request's bytes, not by an element count.
   const elements = Array.from({ length: 20001 }, () => ({
     type: "rectangle", start: [0, 0], end: [10, 10],
   }));
   assert.equal(decodeDrawingClipboard(encodeDrawingClipboard(elements)).length, elements.length);
+});
+
+test("an embedded image over 24 MiB round-trips through the clipboard", () => {
+  const image = {
+    type: "image", start: [0, 0], end: [10, 10],
+    src: "data:image/png;base64," + "AAAA".repeat(6 * 1024 * 1024),
+  };
+  assert.deepEqual(decodeDrawingClipboard(encodeDrawingClipboard([image])), [image]);
 });
 
 test("styles are kept only where the element type can carry them", () => {
