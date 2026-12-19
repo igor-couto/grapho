@@ -677,7 +677,7 @@ function handlePageLink(event, beforeLeave) {
 }
 
 function persistBeforeLeaving(event) {
-  if ((state.fileRevision || state.fileConflict) && (state.dirty || state.saving)) {
+  if ((state.fileRevision && !state.fileRevision.startsWith("local-") || state.fileConflict) && (state.dirty || state.saving)) {
     event.preventDefault();
     event.returnValue = true;
     return;
@@ -2931,6 +2931,12 @@ function handleDocumentMenuAction(event) {
   closeDocumentMenu();
 
   switch (item.dataset.docAction) {
+    case "history":
+      import("./history.js").then(({ openHistory }) => openHistory(els.documentMenuButton, async () => {
+        if (state.imageBusy || !await flushBeforeLeaving() || state.draft || state.fileConflict) return null;
+        return { id: state.documentId, revision: state.fileRevision };
+      }));
+      break;
     case "export-html":
       exportHtml();
       els.documentMenuButton.focus();
@@ -3736,6 +3742,7 @@ function handleSpellcheckShortcut(event) {
 }
 
 function handleGlobalKeydown(event) {
+  if (event.target.closest?.(".version-history, .history-question")) return;
   if (event.key === "Escape") {
     if (!els.headingMenu.hidden) {
       event.preventDefault();

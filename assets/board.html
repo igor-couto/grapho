@@ -24,6 +24,14 @@
     <div class="editor-header-end board-actions" id="boardActions" hidden>
       <button class="button button-quiet" type="button" id="boardAddColumn" aria-haspopup="dialog">Add column</button>
       <button class="button button-quiet" type="button" id="boardMode" aria-controls="boardView boardEditor">Edit Markdown</button>
+      <div class="board-options">
+        <button class="icon-button" id="boardMore" type="button" aria-expanded="false" aria-label="Board options" aria-controls="boardMoreMenu">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+        </button>
+        <div class="popover-menu" id="boardMoreMenu" hidden>
+          <button class="menu-item" type="button" aria-haspopup="dialog" id="boardHistory">Version history</button>
+        </div>
+      </div>
     </div>
   </header>
 

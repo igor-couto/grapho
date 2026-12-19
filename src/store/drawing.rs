@@ -552,7 +552,12 @@ impl DrawingScene {
                                 && shape.vertices.iter().copied().all(on_canvas)))
                         && is_valid_bend(element, shape, version)
                         && is_valid_angle(shape.angle, version)
-                        && is_valid_element_flags(shape.locked, shape.flip_x, shape.flip_y, version)
+                        && is_valid_element_flags(
+                            shape.locked,
+                            shape.flip_x,
+                            shape.flip_y,
+                            version,
+                        )
                         && (shape.angle.is_none() || is_rotating_shape(element))
                         && shape
                             .style
@@ -731,7 +736,6 @@ impl DrawingData {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,15 +757,21 @@ mod tests {
         assert!(!scene(18, flagged).is_valid());
 
         // A false flag is not data, so an older client can still read the scene.
-        let plain = scene(19, json!([{
-            "id": id, "type": "rectangle", "start": [10, 10], "end": [80, 60],
-            "locked": false, "flip_x": false, "flip_y": false
-        }]));
+        let plain = scene(
+            19,
+            json!([{
+                "id": id, "type": "rectangle", "start": [10, 10], "end": [80, 60],
+                "locked": false, "flip_x": false, "flip_y": false
+            }]),
+        );
         assert!(plain.is_valid_for(18));
         assert_eq!(serde_json::to_value(&plain).unwrap()["version"], json!(19));
         let stored = serde_json::to_value(&plain).unwrap();
         for flag in ["locked", "flip_x", "flip_y"] {
-            assert!(stored["elements"][0].get(flag).is_none(), "{flag} is serialized away");
+            assert!(
+                stored["elements"][0].get(flag).is_none(),
+                "{flag} is serialized away"
+            );
         }
     }
 

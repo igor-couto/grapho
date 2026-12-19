@@ -85,6 +85,8 @@ src/api.rs        routes, static assets, security headers, same-origin check
 src/auth.rs       password gate: Argon2id, sessions, throttling, cookies
 src/store.rs      document model, library persistence, HTML sanitization
 src/store/drawing.rs  versioned drawing scenes and legacy drawing decoding
+src/store/history.rs  checkpoints, deadlines, revision storage and restore
+assets/history.js     shared on-demand version history dialog and comparisons
 src/markdown.rs   Markdown bodies, GFM pipe tables, and relative image attachments on disk
 src/settings.rs   data folder rules and the remembered folder choice
 src/backup.rs     backup connectors: a background mirror of every save
@@ -243,6 +245,35 @@ response whose CSP allows `connect-src https://api.github.com`; every other
 response keeps `connect-src 'self'`. The request happens once, when the page is
 opened, and never in the background: if it fails, is rate limited, or the
 browser has no network, the page says so and nothing else changes.
+
+## Version history
+
+Keep the live UUID and Space on every restore. A document's optional
+`timeline` in the main index selects a generation under
+`.grapho/history/<document UUID>/<generation>.json`. A live save stages that
+generation before the body, swaps it with the metadata commit, then cleans
+up the previous generation. A checkpoint, pin or name without a live edit
+replaces only the selected generation. Content objects use SHA-256 names.
+They include the exact Markdown or compact drawing source, kind, title,
+layout, deletion flag and references to separately stored image bytes.
+Snapshots never include a machine-specific path. Only the main data folder
+carries history through relocation. Connector indexes omit the pointer.
+Queue the usual mirror job after restoring a version.
+
+Keep pending work and the first and last edit times durable. The server
+sleeps until the earliest dirty deadline or a schedule change. Run overdue
+deadlines at startup and before a competing save. No editor timer, folder
+scan or file watcher drives checkpoints. An observed external edit first
+preserves the prior state. Intermediate edits between reads are unknowable.
+A file revision includes the live generation and, for dedicated Markdown,
+the digest of the bytes. Boards and drawings also return an
+`X-Grapho-Revision` header to keep their response bodies compatible.
+History mutations recheck the revision, Space and latest checkpoint under
+the store lock. Restore rechecks the proposed filename and disk bytes.
+Keep previews read-only, on demand and inside the password gate. Sanitize
+Markdown and validate scenes again before displaying or restoring them.
+Use the normal board parser and drawing renderer, with separate clip IDs
+and one shared view box for drawing comparisons.
 
 ## Library
 
@@ -1060,6 +1091,8 @@ packages:
 node --test test/editing-regressions.mjs "test/*.test.mjs"  # writing, selection, Unicode, undo and redo
 node test/run.mjs          # editor geometry, typing, Markdown source, undo, PDF
 node test/app-check.mjs    # real server: sanitizer, save, mouse, reload
+node test/app-check.mjs --history  # protected synthetic library, all editors and themes
+cargo test --release repeated_image_edits -- --nocapture  # local save cost and disk growth
 ```
 
 `test/app-check.mjs` uses the debug binary; run `cargo build` first. Both

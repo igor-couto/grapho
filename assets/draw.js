@@ -59,6 +59,7 @@ let savedElements = [];
 let savedBackground = DEFAULT_BACKGROUND;
 let savePromise = null;
 let imageImport = null;
+let fileRevision;
 let pastedPayload = null;
 let pasteCount = 0;
 // The last drawing payload this page wrote to the clipboard. The system
@@ -265,6 +266,16 @@ function runAction(action) {
     tools.duplicateSelection();
   } else if (action === "delete") {
     tools.removeSelection();
+  } else if (action === "history") {
+    tools.finishText();
+    tools.finishLine();
+    import("./history.js").then(({ openHistory }) => openHistory(moreButton, async () => {
+      await imageImport;
+      while (savePromise || hasChanges()) {
+        if (!await saveDrawing()) return null;
+      }
+      return isDraft ? null : { id, revision: fileRevision };
+    }));
   } else if (action === "background") {
     backgroundDraft = { ...background };
     backgroundOptions.value = background.pattern;
@@ -673,7 +684,7 @@ function updateControls() {
     const action = button.dataset.drawAction;
     button.disabled = !loaded || (action === "select-all"
       ? !elements.length
-      : action !== "background" && !unlocked.length);
+      : action !== "history" && action !== "background" && !unlocked.length);
   }
 }
 
@@ -820,7 +831,7 @@ async function requestDrawing(target, drawing) {
   try {
     response = await fetch(target, drawing && {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(fileRevision && { "X-Grapho-Revision": fileRevision }) },
       body: JSON.stringify(drawing),
     });
   } catch {
@@ -831,7 +842,9 @@ async function requestDrawing(target, drawing) {
     if (response.status === 413) throw new Error(error?.error || "This drawing is too large to save.");
     throw new Error(error?.error || (drawing ? "Couldn't save this drawing." : "Couldn't open this drawing."));
   }
-  return response.json();
+  const value = await response.json();
+  fileRevision = response.headers.get("x-grapho-revision");
+  return value;
 }
 
 function showError(message) {

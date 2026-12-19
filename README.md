@@ -153,6 +153,23 @@ most useful: `Ctrl+O` opens documents by title, `Ctrl+S` saves now,
 `Ctrl+Shift+F` toggles focus mode, `Ctrl+Shift+M` switches between Markdown mode
 and the normal rendered view, and `/` focuses the search box on the home screen.
 
+## Version history
+
+Open **Version history** from the three-dot menu in a document, board or
+drawing. Select a version to preview, compare, download, name or pin it.
+**Save named version** saves pending edits first. **Restore** shows the target
+title and filename, keeps the current Space and links, and adds a new version.
+Any newer saved work gets its own checkpoint first. If another editor changed
+the file, reopen it before restoring.
+
+Grapho keeps versions indefinitely. It checkpoints changed work after five
+quiet minutes or 30 minutes of continuous editing, even if the tab closes.
+Pending checkpoints resume on restart. In dedicated Spaces, Grapho records
+external Markdown changes when it reads them. Edits made and replaced between
+reads cannot be recovered. An older library starts with its first tracked change.
+The Storage page's file total excludes private history. Allow extra disk space
+for checkpoints and one copy of each distinct image per document.
+
 ## Configuration
 
 | Variable | Default | Notes |
@@ -271,9 +288,11 @@ change. Libraries from before Markdown storage require a fresh data folder.
 
 Deleted documents stay in the data directory. Use **Recently deleted** in the
 library menu to restore them with their original links. Grapho keeps them until
-restored, and their files count toward the space used. Copy the main and any
-separate Space folders for a manual backup. Stop Grapho first if you want a
-consistent snapshot.
+restored, and their files count toward the space used. For a full backup,
+stop Grapho and copy the entire main data folder, including `metadata.json`
+and the hidden `.grapho/history/` directory, plus every dedicated Space folder.
+Keep these copies together. Backup connectors mirror active files and images
+only. A version restore updates those mirrors.
 
 **Add to dictionary** saves words for body spellcheck in `spelling-words.json`
 in the data directory, with one list per Space. A word added while writing in a
@@ -378,8 +397,8 @@ and working notes.
 
 ## Current limits
 
-Single user. No sharing, real-time collaboration, comments, or version
-history. Tables always have a first-row header and hold inline text only: no
+Single user. No sharing, real-time collaboration or comments. Tables always
+have a first-row header and hold inline text only: no
 merged cells, pictures in cells, nested tables, or column widths to drag, and at
 most 12 columns. The optional password signs one person in: there are no
 accounts, no TLS,

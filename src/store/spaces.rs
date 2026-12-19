@@ -206,7 +206,7 @@ impl Store {
 
         let id = id.unwrap_or_else(Uuid::new_v4);
         space.watch = watch;
-        let imported = if import_markdown {
+        let mut imported = if import_markdown {
             read_import(target, id, &mut index).await?
         } else {
             Vec::new()
@@ -223,6 +223,7 @@ impl Store {
             Vec::new()
         };
         index.spaces.insert(id, space);
+        state.track_imports(&mut index, &mut imported).await?;
         state.commit_index(index, &created).await?;
         if moving {
             for document in state
@@ -397,6 +398,7 @@ impl Store {
             imported.push(document);
         }
         if !imported.is_empty() {
+            state.track_imports(&mut index, &mut imported).await?;
             state.commit_index(index, &[]).await?;
             for document in &imported {
                 state.documents.insert(document.id, document.clone());

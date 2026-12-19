@@ -277,13 +277,19 @@ async function main() {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "grapho-app-data-"));
   const profileDir = await mkdtemp(path.join(os.tmpdir(), "grapho-app-chrome-"));
   const base = `http://127.0.0.1:${port}`;
+  const historyOnly = process.argv.includes("--history");
+  const config = await mkdtemp(path.join(os.tmpdir(), "grapho-app-config-"));
   const serverEnv = {
     ...process.env,
     GRAPHO_ADDR: `127.0.0.1:${port}`,
     GRAPHO_DATA_DIR: dataDir,
+    APPDATA: config, XDG_CONFIG_HOME: config, HOME: config,
   };
   delete serverEnv.GRAPHO_PASSWORD_HASH;
   delete serverEnv.GRAPHO_PASSWORD_HASH_FILE;
+  if (historyOnly) {
+    serverEnv.GRAPHO_PASSWORD_HASH = "$argon2id$v=19$m=19456,t=2,p=1$aGlzdG9yeS1maXh0dXJl$2HEWZojMYwhYnDqxR/kXh+1UVM0Qchz09ehNE2CQr+c";
+  }
   const server = spawn(binary, [], {
     env: serverEnv,
     stdio: process.env.GRAPHO_CHECK_VERBOSE ? "inherit" : "ignore",
@@ -352,6 +358,11 @@ async function main() {
     await cdp.send("Log.enable");
     await cdp.send("Page.enable");
     await waitForPage(cdp, base + "/", CHROME_START_TIMEOUT_MS);
+    if (historyOnly) {
+      const { checkHistory } = await import("./history-check.mjs");
+      await checkHistory({ cdp, base, dataDir, evaluate, waitForExpression });
+      return;
+    }
 
     const content = [
       "<p>First paragraph with  two  spaces.</p>",
@@ -4754,6 +4765,7 @@ async function main() {
     if (imageDir) {
       await rm(imageDir, { recursive: true, force: true }).catch(() => {});
     }
+    await rm(config, { recursive: true, force: true }).catch(() => {});
     await rm(dataDir, { recursive: true, force: true }).catch(() => {});
     await rm(profileDir, { recursive: true, force: true }).catch(() => {});
   }

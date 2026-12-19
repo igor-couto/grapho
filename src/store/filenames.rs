@@ -123,6 +123,10 @@ fn reserved(stem: &str) -> bool {
         })
 }
 
+pub(super) fn preferred(title: &str, suffix: &str) -> String {
+    candidate(&title_stem(title), 1, suffix)
+}
+
 fn title_stem(title: &str) -> String {
     let cleaned: String = title
         .chars()

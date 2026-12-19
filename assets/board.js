@@ -171,6 +171,36 @@ function closeOnBackdropClick(dialog) {
   });
 }
 
+const more = document.getElementById("boardMore");
+const menu = document.getElementById("boardMoreMenu");
+const versions = document.getElementById("boardHistory");
+function setMenu(open) {
+  menu.hidden = !open;
+  more.setAttribute("aria-expanded", String(open));
+  if (open) versions.focus();
+}
+more.addEventListener("click", () => setMenu(menu.hidden));
+document.addEventListener("pointerdown", event => {
+  if (!menu.hidden && !more.parentElement.contains(event.target)) setMenu(false);
+});
+menu.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    setMenu(false);
+    more.focus();
+  }
+});
+versions.addEventListener("click", async () => {
+  setMenu(false);
+  finishTitleEdit(true);
+  const { openHistory } = await import("./history.js");
+  openHistory(more, async () => {
+    while (savePromise || hasChanges()) {
+      if (!await saveBoard()) return null;
+    }
+    return isDraft || fileConflict ? null : { id, revision: fileRevision };
+  });
+});
+
 loadBoard();
 
 async function loadBoard() {
@@ -328,7 +358,9 @@ async function requestBoard(target, markdown) {
     error.status = response.status;
     throw error;
   }
-  return response.json();
+  const result = await response.json();
+  result.file_revision ??= response.headers.get("x-grapho-revision");
+  return result;
 }
 
 function showError(message) {

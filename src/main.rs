@@ -106,6 +106,7 @@ async fn run() -> Result<(), BoxError> {
             .map_err(|error| format!("could not open {}: {error}", config.data_dir.display()))?,
     );
 
+    store.start_history_worker();
     let settings_file = settings::path();
     let secrets_path = settings_file
         .as_ref()

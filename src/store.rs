@@ -18,6 +18,7 @@ use crate::markdown::{self, ImageAttributes};
 
 mod drawing;
 mod filenames;
+pub(crate) mod history;
 mod markdown_files;
 mod spaces;
 use drawing::DrawingBody;
@@ -90,10 +91,18 @@ pub struct Document {
     deleted_at: Option<u64>,
     #[serde(skip)]
     markdown_file: Option<MarkdownFile>,
+    // Exact source matters for imported Markdown, even when two spellings
+    // render identically. Boards and drawings already retain their source.
+    #[serde(skip)]
+    raw_markdown: Option<Arc<str>>,
+    #[serde(skip)]
+    timeline: Option<Uuid>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct DocumentMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeline: Option<Uuid>,
     title: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     board: bool,
@@ -116,6 +125,7 @@ struct DocumentMetadata {
 impl DocumentMetadata {
     fn from_document(document: &Document, filename: String, images: ImageAttributes) -> Self {
         Self {
+            timeline: document.timeline,
             title: document.title.clone(),
             board: document.board_markdown.is_some(),
             drawing: document.drawing.is_some(),
@@ -143,6 +153,8 @@ impl DocumentMetadata {
             board_markdown: None,
             drawing: None,
             markdown_file: None,
+            raw_markdown: None,
+            timeline: self.timeline,
         }
     }
 
@@ -228,16 +240,18 @@ impl Document {
     }
 
     pub(crate) fn file_revision(&self) -> Option<String> {
-        self.markdown_file.map(MarkdownFile::revision)
+        let generation = self.timeline.unwrap_or(self.id);
+        Some(match self.markdown_file {
+            Some(file) => format!("{generation}-{}", file.revision()),
+            None => format!("local-{generation}"),
+        })
     }
 
     fn check_revision(&self, expected: Option<&str>) -> Result<(), StoreError> {
         if let Some(expected) = expected {
-            let matches = match self.markdown_file {
-                Some(file) => expected == file.revision(),
-                None => expected.is_empty(),
-            };
-            if !matches {
+            if !(expected.is_empty() && self.markdown_file.is_none())
+                && self.file_revision().as_deref() != Some(expected)
+            {
                 return Err(StoreError::FileChanged);
             }
         }
@@ -259,6 +273,8 @@ impl Document {
             updated_at: now,
             deleted_at: None,
             markdown_file: None,
+            raw_markdown: None,
+            timeline: None,
         }
     }
 
@@ -325,6 +341,8 @@ struct SearchExcerpt {
 
 #[derive(Debug)]
 pub enum StoreError {
+    InvalidVersionName,
+    VersionTooLarge,
     EmptyDraft,
     WrongDocumentFormat,
     InvalidDrawing,
@@ -342,6 +360,11 @@ pub enum StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidVersionName => write!(f, "Use 1 to 100 characters for the version name."),
+            Self::VersionTooLarge => write!(
+                f,
+                "This version exceeds the drawing limit. Change the limit in Storage first."
+            ),
             Self::EmptyDraft => write!(f, "empty untitled draft"),
             Self::WrongDocumentFormat => write!(f, "document has another format"),
             Self::FileChanged => write!(f, "the document changed on disk"),
@@ -366,7 +389,9 @@ impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::EmptyDraft
+            Self::InvalidVersionName
+            | Self::VersionTooLarge
+            | Self::EmptyDraft
             | Self::WrongDocumentFormat
             | Self::InvalidDrawing
             | Self::DrawingClientTooOld
@@ -444,10 +469,18 @@ struct State {
     /// When each watched Space's folder was last checked for new Markdown.
     /// In memory only: a restart checks every watched folder once more.
     last_watch: HashMap<Uuid, Instant>,
+    history: history::Scheduler,
 }
 
 impl Store {
     pub async fn load(directory: PathBuf) -> Result<Self, StoreError> {
+        Self::load_with_scheduler(directory, history::Scheduler::default()).await
+    }
+
+    async fn load_with_scheduler(
+        directory: PathBuf,
+        history: history::Scheduler,
+    ) -> Result<Self, StoreError> {
         fs::create_dir_all(&directory).await?;
 
         let mut index = read_index(&directory).await?;
@@ -525,15 +558,18 @@ impl Store {
             }
         }
 
+        let mut state = State {
+            directory,
+            documents,
+            index,
+            extensions,
+            unavailable_spaces,
+            last_watch: HashMap::new(),
+            history,
+        };
+        state.resume_history().await;
         Ok(Self {
-            state: RwLock::new(State {
-                directory,
-                documents,
-                index,
-                extensions,
-                unavailable_spaces,
-                last_watch: HashMap::new(),
-            }),
+            state: RwLock::new(state),
             watch_lock: Mutex::new(()),
         })
     }
@@ -744,18 +780,40 @@ impl Store {
     }
 
     pub async fn open(&self, id: Uuid) -> Result<Option<Document>, StoreError> {
-        let (folder, mut metadata) = {
+        let (folder, mut metadata, revision) = {
             let state = self.state.read().await;
             state.require_document_space(id)?;
-            let Some((folder, metadata)) = state.tracked_markdown(id) else {
-                return Ok(state.active_document(id).cloned());
-            };
-            if metadata.deleted_at.is_some() {
+            let Some(current) = state.active_document(id) else {
                 return Ok(None);
-            }
-            (folder.to_owned(), metadata.clone())
+            };
+            let Some((folder, metadata)) = state.tracked_markdown(id) else {
+                return Ok(Some(current.clone()));
+            };
+            (folder.to_owned(), metadata.clone(), current.file_revision())
         };
-        markdown_files::load(&folder, id, &mut metadata, None).await
+        // Do not block unrelated editors on a mounted Space read. Only a
+        // changed observation needs the write lock and a fresh disk check.
+        let Some(observed) = markdown_files::load(&folder, id, &mut metadata, None).await? else {
+            return Ok(None);
+        };
+        if observed.file_revision() == revision {
+            return Ok(Some(observed));
+        }
+        let mut state = self.state.write().await;
+        if state.active_document(id).is_none() {
+            return Ok(None);
+        }
+        match state.refresh_markdown(id).await {
+            Err(StoreError::FileChanged) => Ok(None),
+            Err(error) if state.documents[&id].file_revision() == revision => {
+                // A bad history must not make a readable external file
+                // inaccessible. Mutations still require durable reconciliation.
+                eprintln!("Could not record observation of {id}: {error}");
+                Ok(Some(observed))
+            }
+            Err(error) => Err(error),
+            Ok(()) => Ok(state.active_document(id).cloned()),
+        }
     }
 
     async fn scan_markdown(
@@ -788,6 +846,16 @@ impl Store {
         while let Some(result) = scans.join_next().await {
             if let Ok(results) = result {
                 files.extend(results);
+            }
+        }
+        // Recheck under the write lock. A search result may have raced a
+        // save, and must never roll history back to an older observation.
+        for (&id, file) in &files {
+            if file.as_ref().is_some_and(|f| f.document.is_some()) {
+                let mut state = self.state.write().await;
+                if let Err(e) = state.refresh_markdown(id).await {
+                    eprintln!("Could not record external edit of {id}: {e}");
+                }
             }
         }
         files
@@ -908,6 +976,7 @@ impl Store {
         // Mirrors share a flat namespace. Stable body names let every
         // connector retry or remove copies by ID after a local rename.
         for (&id, metadata) in &mut index.documents {
+            metadata.timeline = None;
             metadata.filename = mirror_filename(id, metadata.body_suffix());
         }
         Ok(BackupSnapshot {
@@ -976,6 +1045,8 @@ impl Store {
             updated_at: now,
             deleted_at: None,
             markdown_file: None,
+            raw_markdown: None,
+            timeline: None,
         };
         synchronize_board_heading(&mut document);
 
@@ -1114,7 +1185,8 @@ impl Store {
         title: &str,
         data: DrawingData,
         draft_space: Option<Option<Uuid>>,
-    ) -> Result<Option<String>, StoreError> {
+        expected: Option<&str>,
+    ) -> Result<Option<(String, String)>, StoreError> {
         let title = normalize_title_or(title, DEFAULT_DRAWING_TITLE);
         let mut state = self.state.write().await;
         state.require_document_space(id)?;
@@ -1148,15 +1220,16 @@ impl Store {
         }
         let body = DrawingBody::from_scene(&scene)?;
         if document.drawing.as_ref() == Some(&body) && document.title == title {
-            return Ok(Some(title));
+            return Ok(Some((title, document.file_revision().unwrap_or_default())));
         }
         if document.drawing.is_some() {
+            document.check_revision(expected)?;
             document.updated_at = now_millis().max(document.updated_at.saturating_add(1));
         }
         document.title.clone_from(&title);
         document.drawing = Some(body);
-        state.persist(document).await?;
-        Ok(Some(title))
+        let saved = state.persist(document).await?;
+        Ok(Some((title, saved.file_revision().unwrap_or_default())))
     }
 
     pub(crate) async fn save(
@@ -1235,6 +1308,7 @@ impl Store {
     pub async fn delete(&self, id: Uuid) -> Result<bool, StoreError> {
         let mut state = self.state.write().await;
         state.require_document_space(id)?;
+        state.refresh_markdown(id).await?;
         let Some(mut document) = state.active_document(id).cloned() else {
             return Ok(false);
         };
@@ -1247,6 +1321,7 @@ impl Store {
     pub async fn restore(&self, id: Uuid) -> Result<Option<Document>, StoreError> {
         let mut state = self.state.write().await;
         state.require_document_space(id)?;
+        state.refresh_markdown(id).await?;
         let Some(mut document) = state.documents.get(&id).cloned() else {
             return Ok(None);
         };
@@ -1384,8 +1459,10 @@ impl Store {
             return Err(RelocateError::io(&target, error));
         }
 
-        let write =
-            async { write_data_file(&target.join(INDEX_FILE), &index_bytes(&index)?).await };
+        let write = async {
+            history::copy_library(&state.directory, &target, &index).await?;
+            write_data_file(&target.join(INDEX_FILE), &index_bytes(&index)?).await
+        };
         if let Err(error) = write.await {
             remove_copies(&created).await;
             return Err(RelocateError::io(&target, error));
@@ -1569,12 +1646,16 @@ impl State {
         let Some((folder, metadata)) = self.tracked_markdown(id) else {
             return Ok(());
         };
-        if metadata.deleted_at.is_none() {
-            let document =
-                markdown_files::load(folder, id, &mut metadata.clone(), self.documents.get(&id))
-                    .await?
-                    .ok_or(StoreError::FileChanged)?;
-            self.documents.insert(id, document);
+        let Some(old) = self.documents.get(&id) else {
+            return Ok(());
+        };
+        let doc = markdown_files::load(folder, id, &mut metadata.clone(), Some(old))
+            .await?
+            .ok_or(StoreError::FileChanged)?;
+        if old.source() != doc.source() {
+            self.observe(doc).await?;
+        } else {
+            self.documents.insert(id, doc);
         }
         Ok(())
     }
@@ -1585,18 +1666,11 @@ impl State {
             .filter(|doc| doc.deleted_at.is_none())
     }
 
-    async fn persist(&mut self, mut document: Document) -> Result<Document, StoreError> {
-        self.require_available_space(document.space_id)?;
+    async fn choose_filename(&self, document: &Document) -> io::Result<String> {
         let id = document.id;
         let folder = self.folder_for(document.space_id).to_path_buf();
-        let track_markdown = document.drawing.is_none() && folder != self.directory;
-        let old_file = self
-            .documents
-            .get(&id)
-            .and_then(|doc| doc.markdown_file)
-            .filter(|_| track_markdown);
         let old_metadata = self.index.documents.get(&id);
-        let old_name = old_metadata.map(|metadata| metadata.filename.as_str());
+        let old_name = old_metadata.map(|m| m.filename.as_str());
         let suffix = document
             .drawing
             .as_ref()
@@ -1623,92 +1697,121 @@ impl State {
                     .await?
             }
         };
+        Ok(filename)
+    }
+
+    async fn persist(&mut self, document: Document) -> Result<Document, StoreError> {
+        self.persist_version(document, None).await
+    }
+
+    async fn persist_version(
+        &mut self,
+        mut document: Document,
+        mut restore: Option<history::Restore>,
+    ) -> Result<Document, StoreError> {
+        self.require_available_space(document.space_id)?;
+        let id = document.id;
+        let folder = self.folder_for(document.space_id).to_path_buf();
+        let track_markdown = document.drawing.is_none() && folder != self.directory;
+        let old_file = self
+            .documents
+            .get(&id)
+            .and_then(|doc| doc.markdown_file)
+            .filter(|_| track_markdown)
+            .or_else(|| {
+                restore
+                    .as_ref()
+                    .map(|_| MarkdownFile::new(self.documents[&id].source().as_bytes(), None))
+            });
+        let old_metadata = self.index.documents.get(&id);
+        let old_name = old_metadata.map(|metadata| metadata.filename.as_str());
+        let filename = self.choose_filename(&document).await?;
+        if restore.as_ref().is_some_and(|r| r.filename != filename) {
+            return Err(StoreError::FileChanged);
+        }
         let new_path = old_name != Some(&filename);
         let path = folder.join(&filename);
         let previous_path = old_name.map(|name| folder.join(name));
         let mut created = Vec::new();
         let mut old_body = None;
-        let body_changed = self.documents.get(&id).is_none_or(|old| {
-            old.board_markdown != document.board_markdown
-                || old.drawing != document.drawing
-                || old.content != document.content
-        });
-        let image_attributes = if body_changed {
-            let stored_source = document
-                .board_markdown
-                .as_deref()
-                .or_else(|| document.drawing.as_ref().map(DrawingBody::source));
-            let (source, images, attributes) = match stored_source {
-                Some(source) => (
-                    Cow::Borrowed(source),
-                    BTreeMap::new(),
-                    ImageAttributes::new(),
-                ),
-                None => {
-                    let body = markdown::encode(id, &document.content);
-                    (
-                        Cow::Owned(body.markdown),
-                        body.images,
-                        body.image_attributes,
-                    )
-                }
-            };
-            if !new_path && old_file.is_none() {
-                old_body = Some(fs::read(&path).await?);
-            }
-            let write = async {
-                for (name, bytes) in images {
-                    let image = folder.join(name);
-                    if !fs::symlink_metadata(&image)
-                        .await
-                        .is_ok_and(|file| file.is_file())
-                    {
-                        write_data_file(&image, &bytes).await?;
-                        created.push(image);
-                    }
-                }
-                if new_path {
-                    if let (Some(previous), Some(expected)) = (&previous_path, old_file) {
-                        markdown_files::checked_bytes(previous, expected).await?;
-                    }
-                    write_new_data_file(&path, source.as_bytes()).await?;
-                    created.push(path.clone());
-                } else if let Some(expected) = old_file {
-                    let (previous, stamp) =
-                        replace_markdown(&path, source.as_bytes(), expected).await?;
-                    old_body = Some(previous);
-                    document.markdown_file =
-                        Some(MarkdownFile::new(source.as_bytes(), Some(stamp)));
-                } else {
-                    write_data_file(&path, source.as_bytes()).await?;
-                }
-                if track_markdown && new_path {
-                    document.markdown_file = Some(markdown_version(&path, source.as_bytes()).await);
-                }
-                Ok::<_, StoreError>(())
-            };
-            if let Err(error) = write.await {
-                remove_copies(&created).await;
-                return Err(error);
-            }
-            attributes
+        let body_changed = restore.is_some()
+            || self.documents.get(&id).is_none_or(|old| {
+                old.board_markdown != document.board_markdown
+                    || old.drawing != document.drawing
+                    || old.content != document.content
+            });
+        let (image_attributes, images) = if let Some(r) = restore.as_mut() {
+            (std::mem::take(&mut r.images), std::mem::take(&mut r.files))
+        } else if !body_changed {
+            (
+                old_metadata.map_or_else(ImageAttributes::new, |old| old.images.clone()),
+                BTreeMap::new(),
+            )
+        } else if document.board_markdown.is_some() || document.drawing.is_some() {
+            document.raw_markdown = None;
+            (ImageAttributes::new(), BTreeMap::new())
         } else {
+            let body = markdown::encode(id, &document.content);
+            document.raw_markdown = Some(body.markdown.into());
+            (body.image_attributes, body.images)
+        };
+        let (generation, deadline) = self
+            .stage_history(&document, &image_attributes, &images, restore.as_ref())
+            .await?;
+        document.timeline = Some(generation);
+        created.push(history::index_path(&self.directory, id, generation));
+        let write = async {
+            for (name, bytes) in images {
+                let path = folder.join(name);
+                match fs::symlink_metadata(&path).await {
+                    Ok(meta) if meta.is_file() && fs::read(&path).await? == bytes => {}
+                    Ok(_) => return Err(StoreError::FileChanged),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        write_new_data_file(&path, &bytes).await?;
+                        created.push(path);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
             if new_path {
-                let previous = previous_path
-                    .as_deref()
-                    .expect("unchanged document has a body");
-                let bytes = match old_file {
-                    Some(expected) => markdown_files::checked_bytes(previous, expected).await?,
-                    None => fs::read(previous).await?,
-                };
-                write_new_data_file(&path, &bytes).await?;
+                if let Some(previous) = &previous_path {
+                    if let Some(expected) = old_file {
+                        markdown_files::checked_bytes(previous, expected).await?;
+                    } else if fs::read(previous).await? != self.documents[&id].source().as_bytes() {
+                        return Err(StoreError::FileChanged);
+                    }
+                }
+                write_new_data_file(&path, document.source().as_bytes()).await?;
                 created.push(path.clone());
                 if track_markdown {
-                    document.markdown_file = Some(markdown_version(&path, &bytes).await);
+                    document.markdown_file =
+                        Some(markdown_version(&path, document.source().as_bytes()).await);
+                }
+            } else if body_changed {
+                if let Some(expected) = old_file {
+                    let (previous, stamp) =
+                        replace_markdown(&path, document.source().as_bytes(), expected).await?;
+                    old_body = Some(previous);
+                    if track_markdown {
+                        document.markdown_file =
+                            Some(MarkdownFile::new(document.source().as_bytes(), Some(stamp)));
+                    }
+                } else {
+                    let previous = fs::read(&path).await?;
+                    if previous != self.documents[&id].source().as_bytes() {
+                        return Err(StoreError::FileChanged);
+                    }
+                    old_body = Some(previous);
+                    write_data_file(&path, document.source().as_bytes()).await?;
                 }
             }
-            old_metadata.map_or_else(ImageAttributes::new, |old| old.images.clone())
-        };
+            Ok::<_, StoreError>(())
+        }
+        .await;
+        if let Err(error) = write {
+            remove_copies(&created).await;
+            return Err(error);
+        }
 
         let metadata = DocumentMetadata::from_document(&document, filename, image_attributes);
         let previous = self.index.documents.insert(id, metadata);
@@ -1737,7 +1840,11 @@ impl State {
             return Err(error.into());
         }
 
+        self.history.schedule(id, deadline);
         if let Some(previous) = previous {
+            if let Some(generation) = previous.timeline {
+                let _ = fs::remove_file(history::index_path(&self.directory, id, generation)).await;
+            }
             let current = &self.index.documents[&id];
             if new_path {
                 // Leave a copy if an external writer edited the old name while
@@ -1814,7 +1921,9 @@ async fn decode_document(
     }
     metadata.images.retain(|name, _| images.contains_key(name));
     let content = sanitize_document_content(markdown::decode(&source, &images, &metadata.images));
-    Ok(metadata.document(id, content))
+    let mut document = metadata.document(id, content);
+    document.raw_markdown = Some(source.into());
+    Ok(document)
 }
 
 async fn read_index(directory: &Path) -> Result<LibraryIndex, StoreError> {
@@ -3968,6 +4077,7 @@ mod tests {
                 &original.title,
                 serde_json::from_value(scene.clone()).unwrap(),
                 None,
+                None,
             )
         };
         let blocked = directory.join(".metadata.json.tmp");
@@ -3976,7 +4086,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&old_path).await.unwrap(), legacy);
         assert!(!new_path.exists());
         fs::remove_dir(blocked).await.unwrap();
-        assert_eq!(save().await.unwrap().as_deref(), Some("Sketch"));
+        assert_eq!(save().await.unwrap().unwrap().0, "Sketch");
         assert!(!old_path.exists());
         assert_eq!(fs::read(&occupied_path).await.unwrap(), b"unrelated file");
 

@@ -24,6 +24,7 @@ use crate::disk;
 use crate::drive::{self, Drive, OAuthStore, Pending};
 use crate::secrets::{Secret, Secrets};
 use crate::settings::{self, BackupLocation, BackupTarget, Source};
+use crate::store::history::{Action, Change, Listing, Preview};
 use crate::store::{
     summary_for, DeletedDocument, Document, DocumentKind, DocumentMatch, DocumentSummary,
     DrawingData, RelocateError, SharedStore, Space, SpaceError, SpaceSummary, StoreError,
@@ -167,6 +168,16 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
             get(get_document)
                 .put(update_document)
                 .delete(delete_document),
+        )
+        .route(
+            "/api/documents/{id}/history",
+            get(versions)
+                .post(change_history)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/documents/{id}/history/{version}",
+            get(preview_version),
         )
         .route("/api/documents/{id}/draft", put(save_draft))
         .route(
@@ -585,6 +596,63 @@ async fn get_document(
     Ok(Json(DocumentView::from(document)))
 }
 
+async fn versions(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Listing>, ApiError> {
+    state
+        .store
+        .versions(id)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    token: String,
+}
+
+async fn preview_version(
+    State(state): State<AppState>,
+    Path((id, raw)): Path<(Uuid, String)>,
+    Query(query): Query<PreviewQuery>,
+) -> Result<Json<Preview>, ApiError> {
+    let version = if raw == "current" {
+        None
+    } else {
+        Some(parse_document_id(&raw).ok_or_else(ApiError::not_found)?)
+    };
+    state
+        .store
+        .preview(id, version, &query.token)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+async fn change_history(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(change): Json<Change>,
+) -> Result<Json<Listing>, ApiError> {
+    let restore = matches!(change.action, Action::Restore { .. });
+    let listing = state
+        .store
+        .change_history(id, change, state.drawing_limit_mib.load(Ordering::Relaxed))
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    if restore {
+        state.backups.mirror_document(id);
+    }
+    Ok(Json(listing))
+}
+
+// Preserve the compact board/drawing response bodies for older clients.
+fn with_revision(value: impl Serialize, revision: String) -> Response {
+    ([("x-grapho-revision", revision)], Json(value)).into_response()
+}
+
 #[derive(Serialize)]
 struct BoardDocument {
     title: String,
@@ -594,21 +662,24 @@ struct BoardDocument {
 }
 
 impl BoardDocument {
-    fn from_document(document: Document) -> Result<Json<Self>, ApiError> {
-        let file_revision = document.file_revision();
+    fn from_document(document: Document) -> Result<Response, ApiError> {
+        let revision = document.file_revision().unwrap_or_default();
         let markdown = document.board_markdown.ok_or_else(ApiError::not_found)?;
-        Ok(Json(Self {
-            title: document.title,
-            markdown,
-            file_revision,
-        }))
+        Ok(with_revision(
+            Self {
+                title: document.title,
+                markdown,
+                file_revision: (!revision.starts_with("local-")).then(|| revision.clone()),
+            },
+            revision,
+        ))
     }
 }
 
 async fn get_board(
     State(state): State<AppState>,
     Path(raw_id): Path<String>,
-) -> Result<Json<BoardDocument>, ApiError> {
+) -> Result<Response, ApiError> {
     let id = parse_document_id(&raw_id).ok_or_else(ApiError::not_found)?;
     let document = state
         .store
@@ -637,7 +708,7 @@ async fn save_board(
     Path(raw_id): Path<String>,
     Query(selection): Query<ExtensionDraftSelection>,
     Json(request): Json<SaveBoardRequest>,
-) -> Result<Json<BoardDocument>, ApiError> {
+) -> Result<Response, ApiError> {
     let id = parse_document_id(&raw_id).ok_or_else(ApiError::not_found)?;
     let document = state
         .store
@@ -715,7 +786,7 @@ async fn get_drawing(
     State(state): State<AppState>,
     Path(raw_id): Path<String>,
     Query(selection): Query<DrawingSelection>,
-) -> Result<Json<DrawingDocument>, ApiError> {
+) -> Result<Response, ApiError> {
     let id = parse_document_id(&raw_id).ok_or_else(ApiError::not_found)?;
     let document = state
         .store
@@ -725,31 +796,39 @@ async fn get_drawing(
     let data = document
         .drawing_data(selection.scene.then_some(selection.version.unwrap_or(1)))?
         .ok_or_else(ApiError::not_found)?;
-    Ok(Json(DrawingDocument {
-        title: document.title,
-        data,
-    }))
+    let revision = document.file_revision().unwrap_or_default();
+    Ok(with_revision(
+        DrawingDocument {
+            title: document.title,
+            data,
+        },
+        revision,
+    ))
 }
 
 async fn save_drawing(
     State(state): State<AppState>,
     Path(raw_id): Path<String>,
     Query(selection): Query<ExtensionDraftSelection>,
+    headers: HeaderMap,
     Json(request): Json<DrawingDocument>,
-) -> Result<Json<String>, ApiError> {
+) -> Result<Response, ApiError> {
     let id = parse_document_id(&raw_id).ok_or_else(ApiError::not_found)?;
-    let title = state
+    let (title, revision) = state
         .store
         .save_drawing(
             id,
             &request.title,
             request.data,
             selection.draft.then_some(selection.space),
+            headers
+                .get("x-grapho-revision")
+                .and_then(|v| v.to_str().ok()),
         )
         .await?
         .ok_or_else(ApiError::not_found)?;
     state.backups.mirror_document(id);
-    Ok(Json(title))
+    Ok(with_revision(title, revision))
 }
 
 async fn get_document_title(
@@ -2171,10 +2250,17 @@ impl From<StoreError> for ApiError {
                 message: "This Space's storage folder is unavailable. Reconnect the folder, then restart Grapho.".to_owned(),
             };
         }
+        if matches!(
+            error,
+            StoreError::InvalidVersionName | StoreError::VersionTooLarge
+        ) {
+            return Self::bad_request(error.to_string());
+        }
         if matches!(error, StoreError::FileChanged) {
             return Self {
                 status: StatusCode::PRECONDITION_FAILED,
-                message: "The Markdown file changed on disk.".to_owned(),
+                message: "This document or its history changed. Reopen it before trying again."
+                    .to_owned(),
             };
         }
         eprintln!("document store error: {error}");
@@ -4021,7 +4107,8 @@ mod tests {
         );
         let mut stale = scene.clone();
         stale["version"] = json!(18);
-        stale["elements"] = json!([{ "id": Uuid::new_v4(), "type": "text", "at": [0, 0], "text": "Hi" }]);
+        stale["elements"] =
+            json!([{ "id": Uuid::new_v4(), "type": "text", "at": [0, 0], "text": "Hi" }]);
         assert_eq!(
             request(put_json(&path, stale)).await.status(),
             StatusCode::CONFLICT
@@ -4030,7 +4117,8 @@ mod tests {
         // Flags are optional, so a version 19 scene without any is as valid as
         // it was before, and saves over the flagged one.
         let mut plain = scene.clone();
-        plain["elements"] = json!([{ "id": Uuid::new_v4(), "type": "text", "at": [5, 5], "text": "Plain" }]);
+        plain["elements"] =
+            json!([{ "id": Uuid::new_v4(), "type": "text", "at": [5, 5], "text": "Plain" }]);
         assert_eq!(
             request(put_json(&path, plain.clone())).await.status(),
             StatusCode::OK
@@ -6095,6 +6183,29 @@ mod tests {
         assert_eq!(json_body(response).await["id"], id);
         wait_for_file(&copied, "Writing").await;
         wait_for_file(&index, "Mirrored").await;
+        let history_path = format!("/api/documents/{id}/history");
+        let body = json_body(app.clone().oneshot(get(&history_path)).await.unwrap()).await;
+        let version = &body["entries"][0]["id"];
+        app.clone()
+            .oneshot(put_json(
+                &format!("/api/documents/{id}"),
+                serde_json::json!({"content":"<p>Newer</p>"}),
+            ))
+            .await
+            .unwrap();
+        wait_for_file(&copied, "Newer").await;
+        let history = json_body(app.clone().oneshot(get(&history_path)).await.unwrap()).await;
+        let response=app.clone().oneshot(post_json(&history_path,serde_json::json!({
+            "action":"restore","token":history["token"],"version":version,"filename":"Mirrored.md","collision":false
+        }))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        wait_for_file(&copied, "Writing").await;
+        assert!(!target.join(".grapho").exists());
+        assert!(!tokio::fs::read_to_string(&index)
+            .await
+            .unwrap()
+            .contains("timeline"));
+
         let body = json_body(app.oneshot(get("/api/documents/deleted")).await.unwrap()).await;
         assert_eq!(body["documents"], serde_json::json!([]));
 
