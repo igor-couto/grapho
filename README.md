@@ -162,6 +162,10 @@ speaker, opening rules, game profile and export filename. **Find** searches the
 graph or the entire Space. **Checks** links to writing and logic issues.
 **Play dialogue** tests choices with simulated player and world state.
 
+Use **Settings** beside **Files** to preview a node theme and a graph background.
+**Apply** saves the appearance for every dialogue in the current Space on this
+Grapho server. These choices stay out of game exports and document history.
+
 Use **Files → Choose files** or **Choose folder** to import version 1 or 2
 branching dialogue JSON. Include one optional `*.profile.json` in the selection
 to supply attributes, traits, items, locations, actors, story keys and test

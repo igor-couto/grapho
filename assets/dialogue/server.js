@@ -158,6 +158,7 @@ function dialogueSession(editor) {
     // Reopening a stale draft twice must never rebase it onto the newer file.
     get draftRevision() { return conflict ? restoredRevision : revision; },
     get id() { return id; },
+    get space() { return space || 'general'; },
     get revision() { return revision; },
     get writing() { return !!pending; },
   };

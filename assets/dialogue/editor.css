@@ -37,7 +37,8 @@ h3 { font-size: 1rem; }
 .file-info { flex: 1; min-width: 0; }
 #title { font-size: 16px; font-weight: 600; background: var(--bg); border-color: transparent; padding: 1px 5px; }
 #title:hover:enabled, #title:focus { border-color: var(--border); }
-#status { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; display: block; padding-left: 6px; }
+#graph-settings { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; }
+#status { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
 #status.error { color: var(--danger); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .tree { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; container-type: inline-size; }
@@ -63,9 +64,71 @@ h3 { font-size: 1rem; }
   touch-action: none;
   overflow: hidden;
   cursor: grab;
-  background-color: var(--bg-deep);
-  background-image: radial-gradient(var(--line-strong) 1px, transparent 1px);
+  --drawing-background-color: var(--bg-deep);
   background-size: 22px 22px;
+}
+/* JointJS nodes, ports and links inherit their palette from the graph only. */
+[data-palette="ocean"] {
+  --bg-deep: #101d2a; --surface: #20394c; --line-strong: #3a566b;
+  --accent: #6cd4eb; --accent-strong: #a4efff; --accent-soft: #184858;
+  --ink: #f0f8ff; --ink-soft: #c6dce9; --muted: #9fbccb;
+}
+[data-palette="forest"] {
+  --bg-deep: #111f1c; --surface: #233b33; --line-strong: #405d52;
+  --accent: #84d9ac; --accent-strong: #aff2ca; --accent-soft: #28523f;
+  --ink: #f1faf3; --ink-soft: #d3e6dc; --muted: #a1c0b3;
+}
+[data-palette="amber"] {
+  --bg-deep: #241c16; --surface: #403127; --line-strong: #66503e;
+  --accent: #edb67a; --accent-strong: #ffd59d; --accent-soft: #5a4025;
+  --ink: #fff6ed; --ink-soft: #e7d5c6; --muted: #c7b09c;
+}
+#appearance { width: min(460px, calc(100% - 24px)); }
+#appearance-scope { margin-top: 4px; color: var(--muted); font-size: 13px; }
+#appearance fieldset { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+#appearance legend { margin-bottom: 8px; padding: 0; font-weight: 600; }
+#appearance fieldset label {
+  grid-template-columns: 1fr;
+  text-align: center;
+  padding: 5px 4px 7px;
+  color: var(--ink-soft);
+  background: var(--bg);
+}
+#appearance label:has(:checked) { background: var(--accent-soft); color: var(--accent-strong); }
+#appearance label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.node-sample {
+  position: relative;
+  height: 40px;
+  border-radius: 5px;
+  background: var(--bg-deep);
+}
+.node-sample::before {
+  content: "";
+  position: absolute;
+  inset: 6px 19%;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-top-width: 5px;
+}
+.node-sample::after {
+  content: "";
+  position: absolute;
+  top: 21px;
+  right: calc(19% - 3px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#appearance .error:not(:empty) { margin-top: 12px; }
+.appearance-actions { display: flex; gap: 8px; margin-top: 20px; }
+#appearance-reset { margin-inline-end: auto; }
+#appearance button, #appearance input[type=color] { min-height: 44px; }
+#appearance input:disabled { opacity: .45; }
+@media (max-width: 420px) {
+  #appearance { padding: 14px; }
+  #appearance fieldset label { font-size: 12px; padding-inline: 2px; }
 }
 #viewport.panning { cursor: grabbing; }
 #paper { position: absolute; inset: 0; }
@@ -107,6 +170,7 @@ h3 { font-size: 1rem; }
 }
 .graph-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   padding: 6px 16px;
   gap: 8px;
@@ -187,9 +251,9 @@ dialog:where([id])::backdrop { background: rgb(0 0 0 / 60%); }
   .graph-actions button { font-size: 12px; padding-inline: 3px; }
 }
 @media (max-width: 559px) {
-  .graph-bar { flex-wrap: wrap; gap: 3px; padding: 4px 8px; font-size: 12px; }
+  .graph-bar { gap: 3px; padding: 4px 8px; font-size: 12px; }
   .graph-bar button { padding-inline: 6px; }
-  #recovery { flex-basis: 100%; gap: 6px; }
+  #recovery { order: -1; flex-basis: 100%; gap: 6px; }
   #draft-name { flex: 1; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 }
 

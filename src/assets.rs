@@ -35,6 +35,7 @@ pub fn find(path: &str) -> Option<Asset> {
         "dialogue/simulation.js" => script(include_bytes!("../assets/dialogue/simulation.js")),
         "dialogue/storage.js" => script(include_bytes!("../assets/dialogue/storage.js")),
         "dialogue/server.js" => script(include_bytes!("../assets/dialogue/server.js")),
+        "dialogue/appearance.js" => script(include_bytes!("../assets/dialogue/appearance.js")),
         "dialogue/editor.js" => script(include_bytes!("../assets/dialogue/editor.js")),
         "dialogue/editor.css" => Asset {
             bytes: include_bytes!("../assets/dialogue/editor.css"),

@@ -193,6 +193,9 @@ pub(crate) struct LibraryIndex {
     backup: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     spaces: BTreeMap<Uuid, Space>,
+    /// Editor preferences by extension and Space, independent of document history.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extension_settings: BTreeMap<String, serde_json::Value>,
     documents: BTreeMap<Uuid, DocumentMetadata>,
 }
 
@@ -204,6 +207,7 @@ impl Default for LibraryIndex {
             last_transfer: None,
             backup: false,
             spaces: BTreeMap::new(),
+            extension_settings: BTreeMap::new(),
             documents: BTreeMap::new(),
         }
     }

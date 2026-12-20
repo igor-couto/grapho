@@ -236,6 +236,7 @@ async function refreshLibrary() {
 async function start() {
   try {
     const entry = await server.open();
+    dialogueAppearance(server);
     // A damaged neighbour or a failed list must not block opening a document.
     try { await refreshLibrary(); }
     catch (error) { libraryError = error.message; }

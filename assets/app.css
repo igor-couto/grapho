@@ -3175,21 +3175,22 @@ html[data-theme="dark"] .toast.is-error {
 }
 
 .drawing-canvas,
+.graph-background,
 .drawing-background-preview {
   background-color: var(--drawing-background-color, var(--paper));
   background-image: radial-gradient(circle, var(--drawing-pattern-color, var(--line-strong)) 0.75px, transparent 1px);
 }
 
-:is(.drawing-canvas, .drawing-background-preview)[data-background="grid"] {
+:is(.drawing-canvas, .graph-background, .drawing-background-preview)[data-background="grid"] {
   background-image: linear-gradient(to right, var(--drawing-pattern-color, var(--line-strong)) 1px, transparent 1px),
     linear-gradient(to bottom, var(--drawing-pattern-color, var(--line-strong)) 1px, transparent 1px);
 }
 
-:is(.drawing-canvas, .drawing-background-preview)[data-background="ruled"] {
+:is(.drawing-canvas, .graph-background, .drawing-background-preview)[data-background="ruled"] {
   background-image: linear-gradient(to bottom, var(--drawing-pattern-color, var(--line-strong)) 1px, transparent 1px);
 }
 
-:is(.drawing-canvas, .drawing-background-preview)[data-background="plain"] {
+:is(.drawing-canvas, .graph-background, .drawing-background-preview)[data-background="plain"] {
   background-image: none;
 }
 

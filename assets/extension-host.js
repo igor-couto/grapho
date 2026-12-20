@@ -46,6 +46,7 @@
     read: (kind, id) => request(endpoint(kind, id)),
     save: (kind, id, update, space) => request(endpoint(kind, id) + scope(space), update),
     list: (kind, space) => request("/api/extensions/" + encodeURIComponent(kind) + "/documents" + scope(space)),
+    appearance: (kind, space, settings) => request("/api/extensions/" + encodeURIComponent(kind) + "/appearance" + scope(space), settings),
     library: space => "/" + scope(space),
     async watchTransfers(options) {
       const { watchTransfers } = await import("./transfer-events.js");

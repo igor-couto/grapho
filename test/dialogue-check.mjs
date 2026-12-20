@@ -107,6 +107,36 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   assert.equal(original.title, title);
   assert.equal(original.body.data.nodes[0].text, first);
   assert.equal(original.body.draft, false);
+  assert.ok(await js(`${q("footer.graph-bar > #status:first-child")} && !!${q(".actions #graph-settings + #exchange")}`));
+  const graph = q("#viewport");
+  await press("#graph-settings");
+  await press('#appearance label:has([value="forest"])');
+  await press('#appearance label:has([value="grid"])');
+  assert.equal(await js(`getComputedStyle(${q(card)}).fill`), "rgb(35, 59, 51)");
+  assert.ok(await js(`getComputedStyle(${graph}).backgroundImage.includes("linear-gradient")`));
+  await press("#appearance-cancel");
+  await wait(`${graph}.dataset.palette === "graphite" && ${graph}.dataset.background === "dots"`);
+  await press("#graph-settings");
+  await press('#appearance label:has([value="amber"])');
+  await press('#appearance label:has([value="ruled"])');
+  await js(`(() => {
+    const color = ${q('#appearance [name="color"]')};
+    color.value = "#271912";
+    color.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await press('#appearance [type="submit"]');
+  await wait('!document.querySelector("#appearance[open]")');
+  assert.deepEqual(await api(doc(id)), original, "appearance must not resave the document");
+  const appearance = "/api/extensions/dialogue/appearance?space=";
+  assert.equal((await api(appearance + "general")).theme, "graphite");
+  assert.equal((await api(appearance + writing)).theme, "amber");
+  await goto("/dialogue/new?space=" + writing);
+  await wait(`location.pathname.startsWith('/dialogue/new/') && ${graph}?.dataset.palette === "amber"`);
+  assert.equal(await js(`getComputedStyle(${graph}).backgroundColor`), "rgb(39, 25, 18)");
+  await goto("/doc/" + id);
+  await ready(id);
+  await wait(`${graph}.dataset.background === "ruled"`);
+  console.log("PASS Space appearance, live preview, cancel, new and existing dialogues");
   await js("window.beforeReload = true");
   await cdp.send("Page.reload");
   await wait("!window.beforeReload");
@@ -271,6 +301,21 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await size(360);
   await goto("/doc/" + sampleDoc.id);
   await ready(sampleDoc.id);
+  await paint();
+  await wait(`${graph}.dataset.palette === "graphite"`);
+  await press("#graph-settings");
+  await wait(q("#appearance[open]"));
+  for (const width of [360, 390]) {
+    await size(width);
+    await paint();
+    assert.ok(await js(`${q("#appearance")}.scrollWidth <= ${q("#appearance")}.clientWidth &&
+      ${q("#graph-settings")}.getBoundingClientRect().width >= 44`), "settings fit " + width);
+  }
+  await press('#appearance label:has([value="plain"])');
+  assert.ok(await js(`${q('#appearance [name="pattern"]')}.disabled`));
+  await press("#appearance-reset");
+  await press("#appearance-cancel");
+  await size(360);
   await paint();
   // Pinch from a card, with a drifting midpoint. The card must not move in
   // document coordinates, open a dialog or cause a save.

@@ -8,6 +8,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/extensions/manifest", get(async || Json(MANIFESTS)))
         .route("/api/extensions/{kind}/documents", get(list))
         .route(
+            "/api/extensions/dialogue/appearance",
+            get(appearance)
+                .put(save_appearance)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
             "/api/documents/{id}/extension/{kind}",
             get(read)
                 .put(save)
@@ -109,6 +115,61 @@ async fn list(
         .map(|doc| Record::new(doc, &kind))
         .collect::<Result<Vec<_>, _>>()
         .map(Json)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Appearance {
+    theme: String,
+    background: String,
+    color: Option<String>,
+    pattern: Option<String>,
+}
+
+async fn appearance(
+    State(state): State<AppState>,
+    Query(selection): Query<LibrarySelection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let settings = state
+        .store
+        .extension_settings("dialogue", selection.scope()?.flatten())
+        .await?;
+    Ok(Json(settings.unwrap_or_else(|| {
+        serde_json::json!({
+            "theme": "graphite", "background": "dots", "color": null, "pattern": null
+        })
+    })))
+}
+
+async fn save_appearance(
+    State(state): State<AppState>,
+    Query(selection): Query<LibrarySelection>,
+    Json(settings): Json<Appearance>,
+) -> Result<Json<Appearance>, ApiError> {
+    let valid_color = |s: &String| {
+        s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if !matches!(
+        settings.theme.as_str(),
+        "graphite" | "ocean" | "forest" | "amber"
+    ) || !matches!(
+        settings.background.as_str(),
+        "dots" | "grid" | "ruled" | "plain"
+    ) || !settings.color.as_ref().is_none_or(valid_color)
+        || !settings.pattern.as_ref().is_none_or(valid_color)
+    {
+        return Err(ApiError::bad_request("Invalid dialogue appearance."));
+    }
+    state
+        .store
+        .save_extension_settings(
+            "dialogue",
+            selection.scope()?.flatten(),
+            serde_json::json!(settings),
+        )
+        .await?;
+    state.backups.mirror_space(Vec::new());
+    Ok(Json(settings))
 }
 
 #[derive(Deserialize)]

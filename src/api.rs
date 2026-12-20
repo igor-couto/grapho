@@ -2782,6 +2782,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dialogue_appearance_is_validated_and_persists_per_space() {
+        use serde_json::json;
+        let (app, directory) = test_app(None).await;
+        let request = |request: Request| {
+            let router = app.clone();
+            async move { router.oneshot(request).await.unwrap() }
+        };
+        let library =
+            json_body(request(post_json("/api/storage/spaces", json!({"name":"Story"}))).await)
+                .await;
+        let id = library["spaces"][0]["id"].as_str().unwrap();
+        let base = "/api/extensions/dialogue/appearance";
+        let url = format!("{base}?space={id}");
+        let settings =
+            json!({"theme":"forest","background":"grid","color":"#202422","pattern":null});
+        assert_eq!(
+            json_body(request(put_json(&url, settings.clone())).await).await,
+            settings
+        );
+        for (field, invalid) in [
+            ("theme", "unknown"),
+            ("background", "url"),
+            ("color", "#fff"),
+            ("pattern", "#xxxxxx"),
+        ] {
+            let mut bad = settings.clone();
+            bad[field] = json!(invalid);
+            assert_eq!(
+                request(put_json(&url, bad)).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(json_body(request(get(&url)).await).await, settings);
+        assert_eq!(
+            json_body(request(get(&format!("{base}?space=general"))).await).await["background"],
+            "dots"
+        );
+        assert_eq!(
+            request(put_json(
+                &format!("{base}?space={}", Uuid::new_v4()),
+                settings.clone()
+            ))
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let reopened = Store::load(directory.clone()).await.unwrap();
+        assert_eq!(
+            reopened
+                .extension_settings("dialogue", Some(id.parse().unwrap()))
+                .await
+                .unwrap(),
+            Some(settings)
+        );
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn malformed_dialogue_cannot_replace_the_last_readable_graph() {
         use serde_json::json;
         let (app, directory) = test_app(None).await;
@@ -4390,6 +4448,7 @@ mod tests {
             "/api/extensions",
             "/api/extensions/manifest",
             "/api/extensions/dialogue/documents",
+            "/api/extensions/dialogue/appearance",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/extension/dialogue",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/title",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/board",

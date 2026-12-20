@@ -25,6 +25,7 @@
   <script defer src="/assets/dialogue/simulation.js"></script>
   <script defer src="/assets/dialogue/storage.js"></script>
   <script defer src="/assets/dialogue/server.js"></script>
+  <script defer src="/assets/dialogue/appearance.js"></script>
   <script defer src="/assets/dialogue/editor.js"></script>
 </head>
 <body>
@@ -32,9 +33,14 @@
     <button id="all-dialogues" class="with-icon" type="button" aria-label="Back to library" title="Back to library"><span>Library</span></button>
     <div class="file-info">
       <input id="title" placeholder="Untitled dialogue" aria-label="Document title" maxlength="200" autocomplete="off" disabled>
-      <span id="status" role="status">Opening dialogue…</span>
     </div>
     <div class="actions">
+      <button type="button" id="graph-settings" aria-label="Dialogue settings" title="Dialogue settings for this Space" aria-haspopup="dialog" aria-controls="appearance" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h5m5 0h8"/>
+          <circle cx="8.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="10.5" cy="18" r="2.5"/>
+        </svg><span>Settings</span>
+      </button>
       <button type="button" id="exchange" class="with-icon" aria-label="Import or export" title="Import or export" disabled><span>Files</span></button>
       <button type="button" id="save" class="accent with-icon" aria-label="Save" title="Save (Ctrl+S)" disabled><span>Save</span></button>
     </div>
@@ -59,22 +65,53 @@
           <button type="button" id="fit" class="icon-only" aria-label="Fit graph to view" title="Fit graph to view"></button>
         </div>
       </div>
-      <div id="viewport" tabindex="0" role="region" aria-label="Dialogue graph"
+      <div id="viewport" class="graph-background" tabindex="0" role="region" aria-label="Dialogue graph"
            aria-description="Tap to edit. Swipe to pan. Pinch to zoom. Hold a node before dragging it. Tap a reply count to zoom in.">
         <div id="paper"></div>
       </div>
     </section>
   </main>
-  <footer class="graph-bar" inert>
+  <footer class="graph-bar">
+    <span id="status" role="status">Opening dialogue…</span>
     <div id="recovery" hidden>
       <span id="draft-name" role="status"></span>
       <button id="recover">Restore</button>
       <button id="discard">Discard</button>
     </div>
     <button id="version-history" hidden>History</button>
-    <button id="dialogue-settings" title="Speaker, export filename, game profile and opening rules">Conversation</button>
-    <button id="check-count" class="with-icon">Checks</button>
+    <button id="dialogue-settings" inert title="Speaker, export filename, game profile and opening rules">Conversation</button>
+    <button id="check-count" inert class="with-icon">Checks</button>
   </footer>
+  <dialog id="appearance" aria-labelledby="appearance-title" aria-describedby="appearance-scope">
+    <form>
+      <h2 id="appearance-title">Dialogue settings</h2>
+      <p id="appearance-scope">Applies to all dialogues in this Space.</p>
+      <fieldset class="drawing-background-options">
+        <legend>Node theme</legend>
+        <label><input class="sr-only" type="radio" name="theme" value="graphite"><span class="node-sample" data-palette="graphite"></span>Graphite</label>
+        <label><input class="sr-only" type="radio" name="theme" value="ocean"><span class="node-sample" data-palette="ocean"></span>Ocean</label>
+        <label><input class="sr-only" type="radio" name="theme" value="forest"><span class="node-sample" data-palette="forest"></span>Forest</label>
+        <label><input class="sr-only" type="radio" name="theme" value="amber"><span class="node-sample" data-palette="amber"></span>Amber</label>
+      </fieldset>
+      <fieldset class="drawing-background-options">
+        <legend>Background</legend>
+        <label><input class="sr-only" type="radio" name="background" value="dots"><span class="drawing-background-preview"></span>Dots</label>
+        <label><input class="sr-only" type="radio" name="background" value="grid"><span class="drawing-background-preview" data-background="grid"></span>Grid</label>
+        <label><input class="sr-only" type="radio" name="background" value="ruled"><span class="drawing-background-preview" data-background="ruled"></span>Ruled</label>
+        <label><input class="sr-only" type="radio" name="background" value="plain"><span class="drawing-background-preview" data-background="plain"></span>Plain</label>
+      </fieldset>
+      <div class="drawing-background-colors">
+        <label>Background color<input type="color" name="color"></label>
+        <label>Pattern color<input type="color" name="pattern"></label>
+      </div>
+      <p role="alert" class="error"></p>
+      <div class="appearance-actions">
+        <button type="button" id="appearance-reset">Reset</button>
+        <button type="button" id="appearance-cancel">Cancel</button>
+        <button type="submit" class="accent">Apply</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="node-editor" aria-labelledby="node-title" aria-describedby="node-key">
     <header class="node-heading">
       <h2 id="node-title" tabindex="-1" autofocus></h2>

@@ -76,7 +76,43 @@ impl Document {
     }
 }
 
+fn settings_key(kind: &str, space: Option<Uuid>) -> String {
+    let scope = space.map_or_else(|| "general".to_owned(), |id| id.to_string());
+    format!("{kind}/{scope}")
+}
+
 impl Store {
+    pub(crate) async fn extension_settings(
+        &self,
+        kind: &str,
+        space: Option<Uuid>,
+    ) -> Result<Option<Value>, StoreError> {
+        let state = self.state.read().await;
+        state.require_space(space)?;
+        Ok(state
+            .index
+            .extension_settings
+            .get(&settings_key(kind, space))
+            .cloned())
+    }
+
+    pub(crate) async fn save_extension_settings(
+        &self,
+        kind: &str,
+        space: Option<Uuid>,
+        settings: Value,
+    ) -> Result<(), StoreError> {
+        let mut state = self.state.write().await;
+        state.require_space(space)?;
+        let key = settings_key(kind, space);
+        if state.index.extension_settings.get(&key) != Some(&settings) {
+            let mut index = state.index.clone();
+            index.extension_settings.insert(key, settings);
+            state.commit_index(index, &[]).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn extension_documents(
         &self,
         kind: &str,
