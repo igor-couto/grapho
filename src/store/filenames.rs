@@ -39,6 +39,13 @@ pub(super) struct FilenameSet<'a> {
 }
 
 impl<'a> FilenameSet<'a> {
+    pub(super) fn empty(folder: &'a Path) -> Self {
+        Self {
+            folder,
+            taken: HashSet::new(),
+        }
+    }
+
     pub(super) async fn read(folder: &'a Path) -> io::Result<Self> {
         let mut taken = HashSet::new();
         let mut entries = fs::read_dir(folder).await?;

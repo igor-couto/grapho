@@ -356,12 +356,13 @@ dependencies = [
 
 [[package]]
 name = "grapho"
-version = "0.4.17"
+version = "0.4.18"
 dependencies = [
  "ammonia",
  "argon2",
  "axum",
  "base64",
+ "futures-util",
  "getrandom 0.4.3",
  "html-escape",
  "libc",
@@ -369,9 +370,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tokio",
  "tower",
  "ureq",
+ "url",
  "uuid",
 ]
 

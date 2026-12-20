@@ -176,7 +176,7 @@ function utf8Length(value) {
 function readImageLink(value) {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || utf8Length(value) > MAX_LINK_LENGTH
-      || !(value.startsWith("https://") || value.startsWith("http://"))
+      || !(value.startsWith("https://") || value.startsWith("http://") || /^\/doc\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:[?#]\S*)?$/i.test(value))
       || !value.slice(value.indexOf("//") + 2)
       || /[\s\u0085\u0000-\u001f\u007f-\u009f]/.test(value)) {
     return INVALID;

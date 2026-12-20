@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::markdown::{self, ImageAttributes};
 
+mod connected;
 mod drawing;
 mod filenames;
 pub(crate) mod history;
@@ -26,6 +27,7 @@ pub(crate) use drawing::DrawingData;
 use filenames::{
     filename_key, has_suffix, valid_filename, FilenameSet, DRAWING_SUFFIX, MARKDOWN_SUFFIX,
 };
+pub(crate) use history::portable::sync;
 use markdown_files::{FileStamp, MarkdownFile};
 pub use spaces::{Space, SpaceError, SpaceSummary};
 
@@ -175,6 +177,10 @@ pub(crate) enum DocumentKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct LibraryIndex {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    general_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_transfer: Option<Uuid>,
     version: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     backup: bool,
@@ -187,6 +193,8 @@ impl Default for LibraryIndex {
     fn default() -> Self {
         Self {
             version: INDEX_VERSION,
+            general_id: None,
+            last_transfer: None,
             backup: false,
             spaces: BTreeMap::new(),
             documents: BTreeMap::new(),
@@ -453,6 +461,7 @@ impl RelocateError {
 /// a personal, single-user library, while keeping the data portable.
 pub struct Store {
     state: RwLock<State>,
+    changes: connected::Changes,
     /// Checks of watched Space folders run one at a time, so a burst of page
     /// loads cannot read the same folders at once.
     watch_lock: Mutex<()>,
@@ -469,6 +478,7 @@ struct State {
     /// When each watched Space's folder was last checked for new Markdown.
     /// In memory only: a restart checks every watched folder once more.
     last_watch: HashMap<Uuid, Instant>,
+    connected: connected::Connected,
     history: history::Scheduler,
 }
 
@@ -483,6 +493,7 @@ impl Store {
     ) -> Result<Self, StoreError> {
         fs::create_dir_all(&directory).await?;
 
+        history::portable::recover(&directory).await?;
         let mut index = read_index(&directory).await?;
         index.backup = false;
         // A malformed switch file only means every extension is off: a browser
@@ -558,6 +569,7 @@ impl Store {
             }
         }
 
+        let changes = connected::Changes::default();
         let mut state = State {
             directory,
             documents,
@@ -565,12 +577,14 @@ impl Store {
             extensions,
             unavailable_spaces,
             last_watch: HashMap::new(),
+            connected: connected::Connected::new(changes.clone()),
             history,
         };
-        state.resume_history().await;
+        state.resume_history(None).await;
         Ok(Self {
             state: RwLock::new(state),
             watch_lock: Mutex::new(()),
+            changes,
         })
     }
 
@@ -617,6 +631,7 @@ impl Store {
         let mut words = read_spelling_words(&state.directory).await?;
         if words.entry(scope.clone()).or_default().insert(word) {
             write_spelling_words(&state.directory, &words).await?;
+            state.connected.changed(space);
         }
         Ok(words.remove(&scope).unwrap_or_default())
     }
@@ -930,6 +945,8 @@ impl Store {
     ) -> io::Result<BackupSnapshot> {
         let state = self.state.read().await;
         let mut index = state.index.clone();
+        index.general_id = None;
+        index.last_transfer = None;
         // Mirrors store all bodies together. Keep the groups, and let a
         // restored copy use its own folder until the owner chooses new paths.
         for space in index.spaces.values_mut() {
@@ -1492,6 +1509,15 @@ impl Store {
 }
 
 /// The scope key a Space's words are stored under.
+pub(crate) fn valid_word(word: &str) -> bool {
+    word.encode_utf16().count() <= 40
+        && word.split('\'').all(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(char::is_alphabetic)
+                && chars.all(|c| c.is_alphabetic() || ('\u{0300}'..='\u{036f}').contains(&c))
+        })
+}
+
 fn spelling_scope(space: Option<Uuid>) -> String {
     space.map_or_else(|| SPELLING_GENERAL_SCOPE.to_owned(), |id| id.to_string())
 }
@@ -1649,10 +1675,11 @@ impl State {
         let Some(old) = self.documents.get(&id) else {
             return Ok(());
         };
-        let doc = markdown_files::load(folder, id, &mut metadata.clone(), Some(old))
+        let retry = self.connected.recheck.contains(&id);
+        let doc = markdown_files::load(folder, id, &mut metadata.clone(), (!retry).then_some(old))
             .await?
             .ok_or(StoreError::FileChanged)?;
-        if old.source() != doc.source() {
+        if retry || old.source() != doc.source() || old.markdown_file.is_none() {
             self.observe(doc).await?;
         } else {
             self.documents.insert(id, doc);
@@ -1870,6 +1897,7 @@ impl State {
             }
         }
         self.documents.insert(id, document.clone());
+        self.connected.changed(document.space_id);
         Ok(document)
     }
 }
@@ -1919,7 +1947,10 @@ async fn decode_document(
             Err(error) => return Err(error.into()),
         }
     }
-    metadata.images.retain(|name, _| images.contains_key(name));
+    // Keep ownership of referenced files across temporary outages. The
+    // renderer only sees the bytes actually read, while a later sync scan
+    // must distinguish an unavailable tracked image from an unmanaged link.
+    metadata.images.retain(|name, _| source.contains(name));
     let content = sanitize_document_content(markdown::decode(&source, &images, &metadata.images));
     let mut document = metadata.document(id, content);
     document.raw_markdown = Some(source.into());

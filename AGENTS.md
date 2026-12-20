@@ -24,7 +24,9 @@ roles, no per-document permissions. Keep it that way.
   code can do clearly.
 - No JavaScript framework, CSS framework, bundler, icon package, remote font, or
   CDN. The UI is plain HTML/CSS/JS, and the fonts are bundled locally.
-- Do not add polling, background sync, or speculative requests. The library
+- Only explicitly paired Spaces may run background synchronization. Without
+  a connection, keep the existing startup, network and filesystem behavior.
+  Do not add other polling, background sync or speculative requests. The library
   loads once, search waits for a pause in typing, and the editor saves only
   after content changes.
 - Keep keystroke work cheap. Client-side word counts are local; saves are
@@ -82,6 +84,10 @@ roles, no per-document permissions. Keep it that way.
 ```text
 src/main.rs       configuration, CLI, startup, graceful shutdown
 src/api.rs        routes, static assets, security headers, same-origin check
+src/api/sync.rs   Space pairing, scoped peer protocol and outbound worker
+src/store/connected.rs   dedicated folder checks for connected Spaces
+src/store/history/portable/sync.rs   revision summaries and missing objects
+assets/sync.js    Storage pairing, connection controls and conflict review
 src/auth.rs       password gate: Argon2id, sessions, throttling, cookies
 src/store.rs      document model, library persistence, HTML sanitization
 src/store/drawing.rs  versioned drawing scenes and legacy drawing decoding
@@ -119,7 +125,8 @@ test/             browser tests for the editor and a real-server round trip
 Data flow is deliberately simple:
 
 1. The browser loads static HTML/CSS/JS. When a password is configured, every
-   page and API call also needs a session cookie.
+   browser page and API call also needs a session cookie. Peer requests have
+   separate Space authorization as described below.
 2. The UI uses the JSON API for document operations.
 3. The Rust store keeps documents in an in-memory map. A title-based `.md` or
    `.drawing.json` file holds the body. The shared `metadata.json` maps stable
@@ -150,8 +157,8 @@ alone. A file that cannot be read or named portably is reported by the manual
 reload and skipped by an automatic check. The same row carries a **Check for new
 files** switch, stored on the Space in `metadata.json`: while it is on, the
 library listing reads that folder at most once a minute and adopts new files.
-That interval is in-memory bookkeeping, not a watcher: no timer, thread, or
-polling loop, and a burst of page loads reads each folder once. Adopted files go
+That interval is in-memory bookkeeping. A burst of page loads reads each
+folder once. A connected Space also uses this interval during sync. Adopted files go
 through the usual index commit and backup batch; backups omit the switch with
 the machine-specific folder paths. A Space that uses the main folder has no own
 folder to look in, so its row hides both controls, and Reload is hidden while an
@@ -164,8 +171,8 @@ before reusing parsed text. Editors receive a revision derived from the exact
 Markdown bytes and send it back with each body save. A stale revision pauses
 autosave and leaves the browser's edits available for download. Check the bytes
 again just before replacing the body. No file watcher runs in the background;
-the only folder Grapho re-reads on its own is a watched Space folder, and only
-when the library listing loads.
+outside an explicit sync connection, Grapho checks for new files automatically
+only when the library listing loads for a watched Space.
 
 The default data directory is per-user, not the working directory:
 `$XDG_DATA_HOME/grapho` or `~/.local/share/grapho` on Linux,
@@ -274,6 +281,95 @@ Keep previews read-only, on demand and inside the password gate. Sanitize
 Markdown and validate scenes again before displaying or restoring them.
 Use the normal board parser and drawing renderer, with separate clip IDs
 and one shared view box for drawing comparisons.
+
+## Portable Spaces
+
+Manual transfers live in protected `src/api/portable.rs`, Storage's
+`assets/portable.js` and `src/store/history/portable/`. No sync or polling.
+The version 1 `.grapho` container is canonical uncompressed POSIX ustar.
+`manifest.json`, its SHA-256 digest and unique `objects/<sha256>` regular
+files are the only members. The JSON manifest lists the Space UUID and
+name, scoped words and document IDs, filenames, dates, deletion timestamps,
+exchange points and oldest-first Phase 1 revisions. Each revision references
+a Phase 1 snapshot and its owned content objects. Export only reachable objects.
+Never extract a member path, accept alternate tar headers, or trust archive
+paths, scene data, image ownership or projected HTML. Validate before preview.
+Temporary storage must be writable, including /tmp in scratch containers.
+
+Use Space UUIDs for matching. General gets a private random ID on first export.
+A fork remaps document IDs and attachment owners throughout history. Convert
+same-origin document links on the wire, leaving the source files untouched.
+An exchange point references a revision, independent of version numbering.
+Seal pending work on export, keep the local fingerprint with the timeline and
+retain both parent histories on resolution. Preserve version UUIDs while
+linearizing the merged list for Phase 1. Identical automatic checkpoints
+from the same parent share a single local entry. Match the exchange point
+by ID and map it to that entry on each side. Never select a winner by timestamp.
+
+Keep comparison read-only. Recompute the review under the store lock on
+apply, including disk hashes and claimed names. Stage private generations and
+files, journal old and new hashes before replacing bodies, and select them
+with one local index commit. Recover the journal before loading documents.
+For a dedicated folder, write its temporary `.grapho-<transaction>.pending`
+marker before the journal and remove it after the journal. If the marker is
+missing at recovery, keep the journal until the original mount is back.
+Queue the backup worker after commit. A BroadcastChannel alerts same-origin
+tabs. Sleeping tabs and other devices rely on ordinary save revision checks.
+Do not export local folder paths, transaction IDs or connector settings.
+
+The portable browser check reports per-step times and process peaks. Its
+2300 × 2200 PNG fixture on Windows loopback (debug build) produced 27,018,240
+bytes outbound and 27,024,896 back. One run took 1.24 s to export, 1.00 s
+to upload and review, and 2.87 s to apply on the second server. The return
+took 1.25 s, 2.44 s and 5.91 s respectively. Peak server working sets were
+98.4 MiB on export, 93.1 MiB after import and 151.6 MiB after updating the
+restarted first server. Browser memory and real network transfer are separate.
+Use `--portable --small` for a quick check without the large bitmap.
+
+## Connected Spaces
+
+Sync is opt-in per named Space. One initiator contacts one receiving server.
+Keep manual transfers independent. With no pairs, do not start a worker,
+subscribe to document changes, open an event stream or scan folders. Pairing
+can explicitly request a one-time preview. Store `sync_instance` in the
+installation's settings, pair IDs and acknowledged heads in adjacent
+`sync.json` and bearer keys through the existing secret store. Never copy
+them into the library, a backup or an archive.
+
+Keep management at `/api/sync` behind the browser session and same-origin
+checks. Only `/api/peer/*` uses separate authorization. It rejects cookies
+and browser origins. Require protected transport, a one-time invitation
+or a scoped bearer key, matching instances, Space, pair and protocol version.
+Only dial the configured HTTPS origin. Allow literal loopback IPs over HTTP
+for tests. Never follow redirects, forward browser cookies or log tokens.
+Keep the browser on its own origin, including change events. An invitation
+alone never opens an event stream. The receiving browser can check pairing
+when the code dialog closes or on request.
+
+The initiator coalesces committed writes for 850 ms, checks remote changes
+every 15 seconds when idle and retries with backoff and jitter. Use deadlines
+and notifications only as hints. Rebuild work from committed timelines on
+restart. The receiver never dials back. Check indexed Markdown bytes during
+the exchange. Recheck large drawings and attachments on stamp changes and
+at least every five minutes during regular successful exchanges. Respect
+the folder discovery switch. Missing bodies, mounts and ambiguous renames
+need recovery, never inferred deletion. Revalidate bytes before replacement.
+
+Exchange summaries first. Reuse the portable revision comparator, validated
+snapshots, journal and single index commit. Stage only missing objects in
+bounded chunks. Reconstruct drawing bitmaps before normal scene validation.
+Never hold a store lock across peer I/O. Only acknowledge matching heads
+after durable application. Leave divergent heads for explicit review while
+syncing independent changes. Keep both histories and propagate resolutions
+through the same comparison. Queue the normal backup job and notify open
+views after commit. Stale editors must retain their drafts.
+
+The network check measures HTTP body bytes in both directions. On Windows
+loopback with a debug build and a 1600 × 1200 PNG, the initial copy took
+10,251,723 bytes, a text change 3,458 and moving a rectangle over the same
+bitmap 3,792. An idle 17.5 seconds produced one 70-byte exchange, and zero
+requests after disconnect. With a stalled peer, ten local saves took a median
+19.8 ms and a maximum 26.3 ms. These timings depend on the machine and load.
 
 ## Library
 
@@ -891,8 +987,9 @@ These should not be casually changed:
 - Session tokens are 32 random bytes, live in memory, and travel only in the
   `HttpOnly`, `SameSite=Strict` cookie. Never put one in a URL, in `localStorage`,
   or in the document store, and never make the cookie readable from JavaScript.
-- Every route that reads or changes a document is registered on the protected
-  router in `api.rs`. The public routes are `/login`, `/api/session`,
+- Every browser route that reads or changes a document is registered on the
+  protected router in `api.rs`. The peer router has its own Space credential.
+  The public routes are `/login`, `/api/session`,
   `/api/health`, `/version`, `/oauth/google/callback`, and `/assets/*`; a new
   public route needs a reason. The Google callback is public because a
   `SameSite=Strict` cookie is not sent on a redirect from accounts.google.com;
@@ -1074,8 +1171,9 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-`docker build -t grapho .` builds the container image: a static musl binary on a
-scratch image with an empty `/data` directory.
+`docker build -t grapho .` builds a static musl binary on scratch. UID 65534
+needs writable `/data`, `/config` and `/tmp`. The Compose volumes have fixed
+names. A project name alone does not isolate a test from real documents.
 
 `node --check assets/home.js`, `node --check assets/editor.js`,
 `node --check assets/login.js`, `node --check assets/menu.js`,
@@ -1092,6 +1190,10 @@ node --test test/editing-regressions.mjs "test/*.test.mjs"  # writing, selection
 node test/run.mjs          # editor geometry, typing, Markdown source, undo, PDF
 node test/app-check.mjs    # real server: sanitizer, save, mouse, reload
 node test/app-check.mjs --history  # protected synthetic library, all editors and themes
+node test/app-check.mjs --portable # two synthetic servers, browser round trip and conflicts
+node test/app-check.mjs --sync # archive round trip, pairing, phone edits and conflict review
+node test/sync-network.mjs # two protected servers, failure injection, bytes and save latency
+node test/sync-docker.mjs  # build, pair, replace both containers and sync an offline edit
 cargo test --release repeated_image_edits -- --nocapture  # local save cost and disk growth
 ```
 

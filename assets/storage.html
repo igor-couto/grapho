@@ -12,6 +12,7 @@
   <script src="/assets/menu.js" defer></script>
   <script src="/assets/quick-open.js" defer></script>
   <script src="/assets/storage.js" defer></script>
+  <script type="module" src="/assets/portable.js"></script>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body class="storage-page">
@@ -85,8 +86,15 @@
           <button class="button button-quiet" type="button" id="spaceAdd" aria-haspopup="dialog" hidden>New Space</button>
         </div>
         <p class="storage-intro">General uses the main data folder. A Space with its own folder can reload Markdown added outside Grapho, or check for new files when the library opens.</p>
+        <div class="space-transfers">
+          <button type="button" class="text-button" id="spaceExport" aria-haspopup="dialog">Export Space</button>
+          <button type="button" class="text-button" id="spaceReceive" aria-haspopup="dialog">Import Space</button>
+          <button type="button" class="text-button" id="spaceSync" aria-haspopup="dialog" disabled>Sync Spaces</button>
+        </div>
         <ul class="storage-space-list" id="spaceList" aria-label="Spaces" hidden></ul>
         <p class="storage-status storage-folder-status" id="spaceStatus" role="status"></p>
+        <div id="syncConnections"></div>
+        <p class="storage-status storage-folder-status" id="syncStatus" role="status"></p>
       </section>
 
       <section class="storage-section" aria-labelledby="drawingLimitTitle">
@@ -229,6 +237,94 @@
       <div class="modal-actions">
         <button class="button button-quiet" type="button" id="folderCancel">Cancel</button>
         <button class="button button-primary" type="submit" id="folderConfirm">Use this folder</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal transfer-dialog" id="transferDialog" aria-labelledby="transferTitle">
+    <form class="modal-panel" id="transferForm">
+      <h2 id="transferTitle">Import Space</h2>
+      <div class="transfer-scroll" tabindex="0" aria-label="Space transfer details">
+        <p class="modal-description" id="transferNotice"></p>
+        <label class="field" id="transferSpaceLabel">
+          <span>Space</span>
+          <select id="transferSpace"></select>
+        </label>
+        <label class="field" id="transferFileLabel">
+          <span>Space file</span>
+          <input type="file" id="transferFile" accept=".grapho">
+        </label>
+        <label class="field" id="transferModeLabel" hidden>
+          <span>Destination</span>
+          <select id="transferMode">
+            <option value="update">Update existing Space</option>
+            <option value="fork">Import as a new Space</option>
+          </select>
+        </label>
+        <label class="field" id="transferFolderLabel" hidden>
+          <span>Folder on this server (optional)</span>
+          <input id="transferFolder" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Use the main data folder">
+        </label>
+        <div id="transferReview" class="transfer-review"></div>
+      </div>
+      <div role="status" id="transferMessage"></div>
+      <progress id="transferProgress" aria-label="Transfer progress" hidden></progress>
+      <p class="field-error" role="alert" id="transferError" hidden></p>
+      <div class="modal-actions">
+        <button class="button button-quiet" id="transferCancel" type="button">Cancel</button>
+        <button class="button button-primary" id="transferSubmit" type="submit">Review</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal transfer-dialog" id="syncDialog" aria-labelledby="syncTitle">
+    <form class="modal-panel" id="syncForm" method="post" autocomplete="off">
+      <h2 id="syncTitle">Sync Spaces</h2>
+      <div class="transfer-scroll" tabindex="0" aria-label="Space sync details">
+        <p class="modal-description" id="syncNotice"></p>
+        <fieldset id="syncSetup">
+          <label class="field">
+            <span>Pairing method</span>
+            <select id="syncMode">
+              <option value="connect">Connect to another server</option>
+              <option value="invite">Create a pairing code</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Local Space</span>
+            <select id="syncSpace" required></select>
+          </label>
+          <p class="folder-hint" id="syncHint"></p>
+          <fieldset id="syncPeer">
+            <label class="field">
+              <span>Other server address</span>
+              <input id="syncEndpoint" type="url" required autocomplete="off" spellcheck="false"
+                placeholder="https://grapho.example.org" autocapitalize="off">
+            </label>
+            <label class="field">
+              <span>Pairing code from that server</span>
+              <input id="syncCode" type="password" required autocomplete="one-time-code" spellcheck="false" autocapitalize="off">
+            </label>
+          </fieldset>
+        </fieldset>
+        <div id="syncIdentities"></div>
+        <div id="syncInvitation" hidden>
+          <label class="field">
+            <span>Private pairing code</span>
+            <textarea id="syncInvite" rows="3" readonly autocomplete="off" spellcheck="false"></textarea>
+          </label>
+          <div class="space-transfers">
+            <button type="button" class="text-button" id="syncCopy">Copy code</button>
+            <button type="button" class="text-button" id="syncRevoke">Revoke code</button>
+          </div>
+        </div>
+        <div id="syncReview" class="transfer-review" hidden></div>
+      </div>
+      <div role="status" id="syncMessage"></div>
+      <p class="field-error" role="alert" id="syncError" hidden></p>
+      <div class="modal-actions">
+        <button class="button button-quiet" id="syncCancel" type="button">Cancel</button>
+        <button class="button button-primary" id="syncSubmit" type="submit">Preview</button>
       </div>
     </form>
   </dialog>

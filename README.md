@@ -51,7 +51,7 @@ Docker, on amd64, arm64, and armv7:
 
 ```bash
 docker run -d --name grapho -p 127.0.0.1:25265:25265 \
-  -v grapho-data:/data --restart unless-stopped \
+  -v grapho-data:/data -v grapho-config:/config --restart unless-stopped \
   ghcr.io/igor-couto/grapho:latest
 ```
 
@@ -170,6 +170,88 @@ reads cannot be recovered. An older library starts with its first tracked change
 The Storage page's file total excludes private history. Allow extra disk space
 for checkpoints and one copy of each distinct image per document.
 
+## Taking a Space offline
+
+Use the same Grapho version on both machines. Before each trip, stop writes and
+back up the main data folder (including hidden files) and each dedicated Space
+folder together. A connector mirror omits history and deleted pages. Wait for
+**Saved** in every editor, resolve any conflicts and close other editing tabs.
+Only committed changes travel. Keep the unencrypted package private, since it
+includes deleted pages, every version and old images. Import only trusted files.
+
+1. On the PC, open **Storage → Spaces → Export Space**, choose Malbork and
+   download `Malbork.grapho`. Keep the original PC library. The export records
+   the shared starting revisions there and checkpoints pending saved edits.
+2. On the Pi, use **Import Space**, choose the file and press **Review**.
+   Choose a folder on that server or leave it blank for the main folder. In
+   Docker use a writable, persistent container path. Review any folder change,
+   check the list and press **Apply changes**. General from another server gets
+   a separate named Space. Enable Boards and Draw locally if needed.
+3. You can now turn off the PC. After editing on the Pi, export that same Space.
+   Back on the PC, import the new file and choose **Update existing Space**.
+   Importing another new copy instead gives it independent IDs and links.
+4. Review deletions, missing images, outside links and conflicts. **Keep local**
+   or **Use incoming** selects the live version. **Keep both** also gives the
+   incoming copy a new link. Compare versions before deciding. Missing entries
+   never delete local files. Cancel before applying to leave the library alone.
+
+If the destination changes, review the refreshed list again. After interruption,
+restart Grapho with the same folders connected and review the same file again.
+Use **Recently deleted** to recover a page, then **Version history** for earlier
+work. If recovery fails, preserve the folders and restore the complete backup
+with Grapho stopped. Open tabs on other devices need reloading before editing.
+
+Links from the export origin become relative `/doc/<id>#<anchor>` links.
+Other sites stay external. Only images managed by Grapho travel. Allow space
+for temporary files, history and the new bodies. Version 1 accepts up to 32 GiB
+per package and under 8 GiB per entry, subject to memory, browser, proxy and
+configured drawing limits. A preview expires after one hour or a new upload.
+
+## Syncing a Space between two servers
+
+Each server keeps a full copy. The PC connects to the Pi and needs no incoming
+port. While the PC is off, edit on your phone through the Pi. Changes sync
+when the PC runs Grapho again. Pair only servers you trust with every version,
+deleted page and image in the Space. Keep a separate backup.
+
+Use the same Grapho version and protect the Pi with a password and a trusted
+HTTPS reverse proxy. Preserve `Host` and `Authorization`, set
+`X-Forwarded-Proto` to `https` yourself at the proxy, and restrict direct access
+to the backend. Exclude credentials and request bodies from logs. Use the final
+HTTPS origin without a path or redirect. HTTP peer addresses are limited to
+loopback IPs for local tests. With `docker run`, add
+`-v grapho-config:/config` and keep `/tmp` writable.
+Compose already provides both. Use a separate config volume per server.
+It contains the server identity and pairing secrets.
+
+1. Open **Storage → Spaces → Sync Spaces** on the Pi. Choose **Create a pairing
+   code** and select the named Space. Use your existing archive import or
+   create an empty Space to receive the first copy.
+2. On the PC, choose **Connect to another server**, select your Space, enter
+   the Pi's address and paste the single-use code within ten minutes. Keep it
+   private. It grants access to preview the Space. Wait for **Saved** before
+   previewing. Sync can checkpoint saved edits.
+3. Check both server and Space IDs and review the differences. Populated
+   copies must share a Space ID. An empty destination on either side adopts
+   the source ID and keeps its local folder. Choose **Confirm pairing**.
+   On the Pi, close the code dialog and use **Check pairing** if still pending.
+
+Storage shows pending changes, retries and the last success. The PC checks
+after saves, on startup and about every 15 seconds while idle. Use **Sync now**
+on the PC to retry immediately. **Pause** and **Resume** control the connection.
+On the PC, **Review conflicts** lets you keep the local or remote version or
+keep both with separate links. Other pages continue syncing. Recover earlier
+work through **Recently deleted** and **Version history**.
+
+After an interrupted transfer, reconnect the original folder before restarting
+Grapho. Keep any hidden transaction files until recovery finishes. Restore
+missing files under their original names before retrying. Rename and delete
+through Grapho. Enable **Check for new files** to adopt new Markdown
+automatically. Each named Space supports one connection.
+**Disconnect** keeps both copies. Disconnect on the Pi to revoke access even
+when the PC is offline. Once disconnected on both sides, use **Export Space**
+and **Update existing Space** for manual transfers.
+
 ## Configuration
 
 | Variable | Default | Notes |
@@ -232,10 +314,8 @@ WireGuard. The session cookie is marked `Secure` when the proxy sends
 
 ## Docker
 
-The image in the `docker run` above is a scratch image holding the static binary,
-its license, and an empty `/data` directory, published for amd64, arm64, and
-armv7. Pin a version instead of `latest` when you want to control upgrades, for
-example `ghcr.io/igor-couto/grapho:0.1.1`.
+The scratch image contains the static binary, its license, and writable
+`/data`, `/config` and `/tmp` directories. Pin a release tag to control upgrades.
 
 `compose.yaml` builds the same image from a checkout:
 
@@ -243,10 +323,13 @@ example `ghcr.io/igor-couto/grapho:0.1.1`.
 docker compose up -d
 ```
 
-That serves http://127.0.0.1:25265 and keeps documents in the `grapho-data`
-volume. Use `GRAPHO_PORT=8080` to pick another host port (on PowerShell, set
+That serves http://127.0.0.1:25265 and keeps documents in `grapho-data` and
+settings in `grapho-config`. Both names are fixed. To run a second instance on
+the same host, change both volume names and the port. Compose uses memory for
+`/tmp`. For larger transfers, mount a writable disk directory there.
+Use `GRAPHO_PORT=8080` to pick another host port (on PowerShell, set
 `$env:GRAPHO_PORT` first). Without Compose, run `docker build -t grapho .` and
-`docker run --rm -p 127.0.0.1:25265:25265 -v grapho-data:/data grapho`.
+`docker run --rm -p 127.0.0.1:25265:25265 -v grapho-data:/data -v grapho-config:/config grapho`.
 
 To require a password, generate the hash first and pass it in:
 
@@ -254,7 +337,7 @@ To require a password, generate the hash first and pass it in:
 grapho hash-password
 docker run --rm -p 127.0.0.1:25265:25265 \
   -e GRAPHO_PASSWORD_HASH='$argon2id$v=19$m=19456,t=2,p=1$...' \
-  -v grapho-data:/data ghcr.io/igor-couto/grapho:latest
+  -v grapho-data:/data -v grapho-config:/config ghcr.io/igor-couto/grapho:latest
 ```
 
 With Compose, the simple route is a file: write the hash to a file, mount it, and

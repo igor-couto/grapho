@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+pub(crate) mod portable;
 #[cfg(test)]
 mod tests;
 
@@ -320,7 +321,8 @@ impl Snapshot {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Revision {
     id: Uuid,
     parent: Option<Uuid>,
@@ -353,6 +355,8 @@ impl Pending {
 
 #[derive(Serialize, Deserialize)]
 struct Timeline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange: Option<portable::Exchange>,
     version: u8,
     entries: Vec<Revision>,
     pending: Option<Pending>,
@@ -363,6 +367,7 @@ impl Timeline {
         let Some(generation) = doc.timeline else {
             return Ok(Self {
                 version: 1,
+                exchange: None,
                 entries: Vec::new(),
                 pending: None,
             });
@@ -563,6 +568,15 @@ impl State {
     pub(super) async fn observe(&mut self, mut doc: Document) -> Result<(), StoreError> {
         let id = doc.id;
         let old = &self.documents[&id];
+        // A partially written scene or an edited content-addressed asset
+        // must never become an invalid, unexportable historical revision.
+        if doc
+            .drawing
+            .as_ref()
+            .is_some_and(|body| body.scene(id).is_none())
+        {
+            return Err(StoreError::InvalidDrawing);
+        }
         let dir = folder(&self.directory, id);
         let live = self.folder_for(doc.space_id);
         let mut history = Timeline::load(&self.directory, old).await?;
@@ -588,7 +602,15 @@ impl State {
             &Files::new(),
         )
         .await?;
-        if next != history.latest(&dir).await? {
+        if next
+            .attachments
+            .iter()
+            .any(|(name, key)| !name.contains(key))
+        {
+            return Err(StoreError::FileChanged);
+        }
+        let changed = next != history.latest(&dir).await?;
+        if changed {
             history.due(&dir, now).await?;
             history
                 .checkpoint(&dir, now, "Before external edit")
@@ -596,18 +618,48 @@ impl State {
             history
                 .append(&dir, &next, now, "External edit", None, None)
                 .await?;
+        }
+        let drawing = doc.drawing.is_some();
+        let rotate =
+            drawing && (doc.source() != old.source() || self.connected.recheck.contains(&id));
+        if rotate {
+            // Drawings use the generation alone for stale editor checks.
+            // Publish a new generation without rewriting the external file.
+            let generation = Uuid::new_v4();
+            history.write(&self.directory, id, generation).await?;
+            let mut index = self.index.clone();
+            index.documents.get_mut(&id).ok_or_else(invalid)?.timeline = Some(generation);
+            self.commit_index(index, &[index_path(&self.directory, id, generation)])
+                .await?;
+            self.history
+                .schedule(id, history.pending.as_ref().map(Pending::deadline));
+            if let Some(previous) = doc.timeline {
+                let _ = fs::remove_file(index_path(&self.directory, id, previous)).await;
+            }
+        } else if changed {
             self.publish(&doc, &history).await?;
-            doc.timeline = self.index.documents[&id].timeline;
+        }
+        doc.timeline = self.index.documents[&id].timeline;
+        if changed {
+            self.connected.observed(id, doc.space_id);
+        }
+        if drawing && changed && !rotate {
+            // Startup read the new bytes before resuming the old timeline.
+            // Only a connected folder's first scan needs to rotate its
+            // generation for editors left open through that restart.
+            self.connected.recheck.insert(id);
+        } else {
+            self.connected.recheck.remove(&id);
         }
         self.documents.insert(id, doc);
         Ok(())
     }
 
-    pub(super) async fn resume_history(&mut self) {
+    pub(super) async fn resume_history(&mut self, space: Option<Uuid>) {
         let ids: Vec<_> = self
             .documents
             .values()
-            .filter(|d| d.timeline.is_some())
+            .filter(|d| d.timeline.is_some() && in_space(d, space.map(Some)))
             .map(|d| d.id)
             .collect();
         for id in ids {
@@ -634,6 +686,7 @@ impl State {
             }
             .await;
             if let Err(e) = resume {
+                self.connected.recheck.insert(id);
                 eprintln!("Could not resume version history for {id}: {e}");
             }
         }
@@ -654,7 +707,10 @@ impl State {
                 let doc = &self.documents[&id];
                 let mut history = Timeline::load(&self.directory, doc).await?;
                 history.due(&folder(&self.directory, id), now).await?;
-                self.publish(&doc.clone(), &history).await
+                let space = doc.space_id;
+                self.publish(&doc.clone(), &history).await?;
+                self.connected.changed(space);
+                Ok::<_, io::Error>(())
             }
             .await;
             if let Err(error) = result {
@@ -1028,6 +1084,7 @@ impl Store {
             }
         }
         state.publish(&doc, &history).await?;
+        state.connected.changed(doc.space_id);
         Ok(Some(history.listing(&state, &state.documents[&id])))
     }
 }

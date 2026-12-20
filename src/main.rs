@@ -124,10 +124,12 @@ async fn run() -> Result<(), BoxError> {
     );
 
     let has_password = config.auth.is_some();
+    let shutdown = tokio::sync::watch::Sender::new(false);
     let app = api::router(
         store,
         config.auth.map(Arc::new),
         api::ServerOptions {
+            shutdown: shutdown.clone(),
             data_dir_source: config.data_dir_source,
             settings_file,
             backups: backups.clone(),
@@ -149,7 +151,11 @@ async fn run() -> Result<(), BoxError> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Close idle event streams so an open editor cannot prevent exit.
+        shutdown.send_replace(true);
+    })
     .await?;
 
     // A copy queued by the last save should normally make it out too, but a

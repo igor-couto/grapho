@@ -30,6 +30,8 @@ pub struct Secret {
 pub struct Secrets {
     file: Option<PathBuf>,
     values: Mutex<HashMap<Uuid, Secret>>,
+    // Drive callbacks and a Space pairing can finish at the same time.
+    writer: tokio::sync::Mutex<()>,
 }
 
 impl Secrets {
@@ -49,6 +51,7 @@ impl Secrets {
         Self {
             file,
             values: Mutex::new(values),
+            writer: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -63,21 +66,24 @@ impl Secrets {
     }
 
     pub async fn set(&self, id: Uuid, secret: Secret) -> io::Result<()> {
-        let snapshot = {
-            let mut values = self.values.lock().expect("secrets lock");
-            values.insert(id, secret);
-            values.clone()
-        };
-        self.write(&snapshot).await
+        self.update(id, Some(secret)).await
     }
 
     pub async fn remove(&self, id: Uuid) -> io::Result<()> {
-        let snapshot = {
-            let mut values = self.values.lock().expect("secrets lock");
-            values.remove(&id);
-            values.clone()
-        };
-        self.write(&snapshot).await
+        self.update(id, None).await
+    }
+
+    async fn update(&self, id: Uuid, secret: Option<Secret>) -> io::Result<()> {
+        let _guard = self.writer.lock().await;
+        let mut next = self.values.lock().expect("secrets lock").clone();
+        if let Some(secret) = secret {
+            next.insert(id, secret);
+        } else {
+            next.remove(&id);
+        }
+        self.write(&next).await?;
+        *self.values.lock().expect("secrets lock") = next;
+        Ok(())
     }
 
     async fn write(&self, values: &HashMap<Uuid, Secret>) -> io::Result<()> {
@@ -95,7 +101,11 @@ impl Secrets {
         let bytes = serde_json::to_vec_pretty(values).expect("secrets are always serialisable");
         let temporary = file.with_extension("json.tmp");
 
-        let mut handle = fs::File::create(&temporary).await?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut handle = options.open(&temporary).await?;
         handle.write_all(&bytes).await?;
         handle.sync_all().await?;
         drop(handle);

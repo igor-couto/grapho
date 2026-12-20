@@ -416,12 +416,12 @@
 
   <dialog class="modal" id="fileConflictDialog" aria-labelledby="fileConflictTitle">
     <form class="modal-panel" method="dialog">
-      <h2 id="fileConflictTitle">Markdown file changed on disk</h2>
-      <p class="modal-description">Autosave is paused. Your edits are still in this tab. Open the disk version in a new tab or download your edits to keep a copy.</p>
+      <h2 id="fileConflictTitle">The saved document changed</h2>
+      <p class="modal-description">Autosave is paused. Your edits are still in this tab. Download them before reloading. If the document was deleted, restore it from Recently deleted.</p>
       <div class="modal-actions">
         <button class="button button-quiet" type="submit">Close</button>
         <button class="button button-quiet" type="button" id="downloadConflictEdits">Download my edits</button>
-        <a class="button button-primary" id="openDiskVersion" target="_blank" rel="noopener">Open disk version</a>
+        <a class="button button-primary" id="openDiskVersion" target="_blank" rel="noopener">Open saved version</a>
       </div>
     </form>
   </dialog>

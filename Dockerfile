@@ -11,7 +11,7 @@ COPY assets ./assets
 
 # Assemble the runtime filesystem here so the final image needs a single layer.
 RUN cargo build --locked --release --bin grapho \
-    && mkdir -p /rootfs/data \
+    && mkdir -p /rootfs/data /rootfs/config /rootfs/tmp \
     && cp target/release/grapho /rootfs/grapho \
     && cp LICENSE /rootfs/LICENSE \
     && chmod 0755 /rootfs/grapho
@@ -22,7 +22,8 @@ FROM scratch
 COPY --from=build --chown=65534:65534 /rootfs /
 
 ENV GRAPHO_ADDR=0.0.0.0:25265 \
-    GRAPHO_DATA_DIR=/data
+    GRAPHO_DATA_DIR=/data \
+    XDG_CONFIG_HOME=/config
 
 EXPOSE 25265
 USER 65534:65534

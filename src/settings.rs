@@ -40,6 +40,9 @@ pub struct Settings {
     pub backups: Vec<BackupLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing_limit_mib: Option<usize>,
+    /// Only installations which have initiated or offered a pairing have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_instance: Option<Uuid>,
 }
 
 /// One backup connector.
@@ -253,6 +256,9 @@ pub fn read(file: &Path) -> Settings {
         data_dir,
         backups,
         drawing_limit_mib,
+        sync_instance: value
+            .get("sync_instance")
+            .and_then(|v| v.as_str()?.parse().ok()),
     }
 }
 
@@ -501,6 +507,7 @@ mod tests {
             data_dir: Some(chosen.clone()),
             backups: vec![folder.clone(), ssh.clone()],
             drawing_limit_mib: Some(64),
+            sync_instance: None,
         };
         write(&file, &settings).await.unwrap();
 

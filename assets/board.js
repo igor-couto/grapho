@@ -1,3 +1,4 @@
+import { watchTransfers } from "./transfer-events.js";
 import { bindBoardDrag } from "./board-drag.js";
 import { changeBoardCard, parseBoard, removeBoardCard, renderBoardMarkdown, setBoardHeading } from "./board-markdown.js";
 import { inlineToRuns } from "./doc/markdown.js";
@@ -289,6 +290,16 @@ function protectChanges(event) {
   event.returnValue = true;
 }
 
+function pauseForChange() {
+  fileConflict = true;
+  window.clearTimeout(saveTimer);
+  retry.hidden = true;
+  downloadEdits.hidden = false;
+  openDisk.hidden = false;
+  openDisk.href = "/doc/" + id;
+  showError("The saved board changed. Autosave is paused. Your edits are still in this tab.");
+}
+
 function saveBoard() {
   window.clearTimeout(saveTimer);
   if (savePromise) return savePromise;
@@ -312,6 +323,7 @@ async function persistBoard(markdown) {
     savedSource = markdown;
     savedTitle = response.title;
     fileRevision = response.file_revision;
+    if (fileConflict) return false;
     if (isDraft) {
       history.replaceState(null, "", "/doc/" + id + location.search + location.hash);
       isDraft = false;
@@ -320,14 +332,8 @@ async function persistBoard(markdown) {
     showError("");
     saved = true;
   } catch (error) {
-    if (error.status === 412) {
-      fileConflict = true;
-      retry.hidden = true;
-      downloadEdits.hidden = false;
-      openDisk.hidden = false;
-      openDisk.href = "/doc/" + id;
-    }
-    showError(fileConflict ? "The Markdown file changed on disk. Autosave is paused. Your edits are still in this tab." : error.message);
+    if (fileConflict || error.status === 412 || (!isDraft && error.status === 404)) pauseForChange();
+    else showError(error.message);
   } finally {
     savePromise = null;
     syncUnloadGuard();
@@ -358,6 +364,7 @@ async function requestBoard(target, markdown) {
     error.status = response.status;
     throw error;
   }
+  observeSync(response);
   const result = await response.json();
   result.file_revision ??= response.headers.get("x-grapho-revision");
   return result;
@@ -605,3 +612,11 @@ function markdownElement(markdown) {
   element.innerHTML = renderBoardMarkdown(markdown);
   return element;
 }
+
+const observeSync = watchTransfers({
+  documentId: () => id,
+  revision: () => fileRevision,
+  busy: () => hasChanges() || savePromise || fileConflict || itemDialog.open ||
+    !titleInput.hidden || columns.classList.contains("is-dragging"),
+  conflict: pauseForChange,
+});

@@ -182,6 +182,21 @@
     element.classList.toggle("is-done", tone === "done");
   }
 
+  // Keep the pairing module and event stream off the ordinary Storage path.
+  var sync;
+  var connect = document.getElementById("spaceSync");
+  async function loadSync(action) {
+    try {
+      sync = await import("./sync.js");
+      action(sync);
+    } catch (error) {
+      showStatus(document.getElementById("syncStatus"), "Couldn't load Space sync. Reload Storage.", "error");
+    }
+  }
+  connect.onclick = function () {
+    loadSync(function (module) { module.open(request); });
+  };
+
   function syncBackupControls() {
     els.backupAddRow.hidden = !state.backupsEditable || state.mode !== null;
     els.backupForm.hidden = state.mode !== "folder";
@@ -347,6 +362,10 @@
     }
 
     renderSpaces(data.spaces);
+    connect.disabled = false;
+    if (sync || data.sync?.length) {
+      loadSync(function (module) { module.configure(request, data.sync || []); });
+    }
     renderBackups(data);
   }
 
@@ -745,6 +764,8 @@
       syncDrawingLimitControls(false);
     }
   }
+
+  document.addEventListener("grapho-import", load);
 
   async function load() {
     try {

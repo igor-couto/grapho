@@ -62,6 +62,12 @@ function startServer() {
     try {
       const url = new URL(request.url, "http://127.0.0.1");
       let pathname = decodeURIComponent(url.pathname);
+      // Draft frames load the Space dictionary. Use an empty library here.
+      if (request.method === "GET" && pathname === "/api/spelling/words") {
+        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        response.end("[]");
+        return;
+      }
       // The autosave tests open the real editor as a new draft, just as the app does.
       if (/^\/doc\/new\/[0-9a-f-]{36}$/.test(pathname)) {
         pathname = "/assets/editor.html";

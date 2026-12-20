@@ -41,6 +41,8 @@
     <div class="drawing-error" id="drawingError" hidden>
       <p id="drawingErrorMessage" role="alert"></p>
       <button class="button button-quiet" id="drawingRetry" type="button">Try again</button>
+      <button class="button button-quiet" id="drawingDownloadEdits" type="button" hidden>Download my edits</button>
+      <a class="button button-quiet" id="drawingOpenDisk" target="_blank" rel="noopener" hidden>Open saved version</a>
     </div>
     <div class="drawing-surface">
       <svg class="drawing-canvas" id="drawingCanvas" viewBox="0 0 1000 1000" role="group" aria-label="Drawing canvas">
@@ -247,7 +249,7 @@
       <h2 id="drawingImageLinkTitle">Image link</h2>
       <label class="field">
         <span>Web address</span>
-        <input type="url" name="link" placeholder="https://example.com" maxlength="2048" autofocus>
+        <input type="text" inputmode="url" name="link" placeholder="https://example.com" maxlength="2048" autofocus>
       </label>
       <div class="modal-actions drawing-image-link-actions">
         <a class="button button-quiet" id="drawingImageOpenLink" target="_blank" rel="noopener noreferrer" hidden>Open link</a>

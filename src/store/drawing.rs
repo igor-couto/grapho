@@ -235,10 +235,16 @@ impl ImageCrop {
 fn is_image_link(link: &str) -> bool {
     link.len() <= 2048
         && !link.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        && (link
+        && (link.strip_prefix("/doc/").is_some_and(|path| {
+            path.split(['#', '?'])
+                .next()
+                .filter(|s| s.len() == 36)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .is_some()
+        }) || (link
             .strip_prefix("https://")
             .or_else(|| link.strip_prefix("http://")))
-        .is_some_and(|address| !address.is_empty())
+        .is_some_and(|address| !address.is_empty()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]

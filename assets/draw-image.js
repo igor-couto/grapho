@@ -2,6 +2,7 @@ import { cropImage } from "./draw-geometry.js";
 
 function webAddress(value) {
   try {
+    if (/^\/doc\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:[?#]\S*)?$/i.test(value) && value.length <= 2048) return value;
     const url = new URL(value);
     if (["http:", "https:"].includes(url.protocol) && url.href.length <= 2048) return url.href;
   } catch {

@@ -217,6 +217,13 @@ impl Auth {
         self.session_is_valid_at(token, Instant::now())
     }
 
+    /// A server event can check access but must not renew an idle session.
+    pub(crate) fn session_active(&self, token: &str) -> bool {
+        read_lock(&self.sessions)
+            .get(token)
+            .is_some_and(|expires| *expires > Instant::now())
+    }
+
     fn session_is_valid_at(&self, token: &str, now: Instant) -> bool {
         {
             let sessions = read_lock(&self.sessions);
@@ -498,7 +505,7 @@ fn read_hash_file(path: &Path) -> Result<String, String> {
     Ok(hash.to_owned())
 }
 
-fn random_token() -> Result<String, String> {
+pub(crate) fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes)
         .map_err(|error| format!("could not generate a session token: {error}"))?;

@@ -4303,7 +4303,11 @@ test("pointer: clicking at a soft wrap puts the caret on the clicked line", asyn
   const block = entry(0);
   assert(block.lines.length >= 2, "test text wraps");
   const second = block.lines[1];
-  clickAt(second.x + 3, second.y + second.height / 2);
+  // Land on the leading side even when the first glyph is narrower than 6px.
+  const span = textSpans(0, 1)[0];
+  const start = paintedBoundary(span, 0).x;
+  const end = paintedBoundary(span, firstClusterLength(span.textContent)).x;
+  clickAt(start + (end - start) / 4, second.y + second.height / 2);
   const point = editor.caretGeometry();
   const selection = editor.getSelection();
   assert(point, "caret exists after the click");
@@ -4422,13 +4426,13 @@ test("alignment: right, center, and justified lines align their visible glyphs",
     if (!line.fragments.length) {
       continue;
     }
-    const first = line.fragments[0];
     const last = line.fragments[line.fragments.length - 1];
     const visible = last.text.replace(/\s+$/, "");
     if (!visible) {
       continue;
     }
-    const left = paintedOffsetX(0, first.start);
+    // Both sides of a soft wrap share the same logical offset.
+    const left = paintedBoundary(textSpans(0, lineIndex)[0], 0).x;
     const right = paintedOffsetX(0, last.start + visible.length);
     assertClose(
       left - line.boxX,

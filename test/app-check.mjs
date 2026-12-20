@@ -55,7 +55,7 @@ async function findBinary() {
   ].filter(Boolean);
   for (const candidate of candidates) {
     if (await possibleBinary(candidate)) {
-      return candidate;
+      return path.resolve(candidate);
     }
   }
   throw new Error("No Grapho binary found. Run `cargo build` or set GRAPHO_BIN.");
@@ -110,6 +110,7 @@ async function connectWebSocket(url) {
   const events = [];
   let nextId = 1;
   let closed = null;
+  let discardOnNavigate = false;
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", () => reject(new Error("DevTools connection failed")), {
@@ -128,6 +129,11 @@ async function connectWebSocket(url) {
       }
       return;
     }
+    if (discardOnNavigate && message.method === "Page.javascriptDialogOpening" &&
+        message.params.type === "beforeunload") {
+      discardOnNavigate = false;
+      socket.send(JSON.stringify({ id: nextId++, method: "Page.handleJavaScriptDialog", params: { accept: true } }));
+    }
     events.push(message);
   });
   socket.addEventListener("close", () => {
@@ -139,6 +145,14 @@ async function connectWebSocket(url) {
   });
   return {
     events,
+    async leaveConflictedTab(url) {
+      discardOnNavigate = true;
+      try {
+        return await this.send("Page.navigate", { url });
+      } finally {
+        discardOnNavigate = false;
+      }
+    },
     send(method, params) {
       if (closed) {
         return Promise.reject(closed);
@@ -292,6 +306,7 @@ async function main() {
   }
   const server = spawn(binary, [], {
     env: serverEnv,
+    cwd: config,
     stdio: process.env.GRAPHO_CHECK_VERBOSE ? "inherit" : "ignore",
     windowsHide: true,
   });
@@ -358,6 +373,11 @@ async function main() {
     await cdp.send("Log.enable");
     await cdp.send("Page.enable");
     await waitForPage(cdp, base + "/", CHROME_START_TIMEOUT_MS);
+    if (process.argv.includes("--portable") || process.argv.includes("--sync")) {
+      const { checkPortable } = await import("./portable-check.mjs");
+      await checkPortable({ binary, server, serverEnv, base, dataDir, cdp, evaluate, waitForExpression, freePort, waitFor });
+      return;
+    }
     if (historyOnly) {
       const { checkHistory } = await import("./history-check.mjs");
       await checkHistory({ cdp, base, dataDir, evaluate, waitForExpression });
@@ -1695,12 +1715,6 @@ async function main() {
     const pickedPainted = await evaluate(cdp, `document.querySelectorAll(".doc-image").length`);
     check("the picked pictures are painted", pickedPainted === 3, String(pickedPainted));
 
-    await evaluate(cdp, `fetch("/api/documents/${pickerDocumentId}", { method: "DELETE" })`).catch(
-      () => null,
-    );
-    await rm(imageDir, { recursive: true, force: true });
-    imageDir = null;
-
     // Focus mode is the editor's own chrome switch: it hides the bar, keeps the
     // document menu reachable, and asks the browser for fullscreen. The request
     // is stubbed here so the check does not depend on the headless window.
@@ -1837,12 +1851,40 @@ async function main() {
     );
     await evaluate(cdp, `delete document.documentElement.requestFullscreen`);
 
-    // The checks above ended on the image picker's document, which has already
-    // been removed from the library. Open the main editor document again for
-    // the Markdown mode checks.
-    await cdp.send("Page.navigate", { url: base + "/doc/" + documentId });
+    // Let a second import finish and autosave while the first is decoding.
+    // An incoming transfer must protect the first picture even when the editor
+    // has no other unsaved work. Use the same channel as a paired browser tab.
+    await evaluate(cdp, `(() => {
+      const decode = window.createImageBitmap;
+      window.createImageBitmap = file => {
+        window.createImageBitmap = decode;
+        return new Promise(resolve => { window.finishDecode = () => resolve(decode.call(window, file)); });
+      };
+    })()`);
+    await pickFile(tinyPath);
+    await pickFile(avifPath);
+    equal("the faster picture can save while the first decodes", (await waitForStoredImages(4)).length, 4);
+    await evaluate(cdp, `(() => {
+      const channel = new BroadcastChannel("grapho-transfer");
+      channel.postMessage({ changed: ["${pickerDocumentId}"] });
+      channel.close();
+    })()`);
+    const paused = await waitForExpression(cdp,
+      `!saveStatus.hidden && saveStatus.textContent.includes("File changed") && !!window.finishDecode`, 3000);
+    check("an incoming change preserves the pending image import", paused);
+    if (paused) {
+      check("the pending image still protects the conflicted tab", await evaluate(cdp,
+        `!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`));
+      await evaluate(cdp, "window.finishDecode()");
+      check("the decoded picture appears in the retained draft", await waitForExpression(cdp,
+        `document.querySelectorAll(".doc-image").length === 5`, PAGE_TIMEOUT_MS));
+    }
+    await cdp.leaveConflictedTab(base + "/doc/" + documentId);
     await waitForPage(cdp, base + "/doc/" + documentId, PAGE_TIMEOUT_MS);
     await waitForEditor(cdp, PAGE_TIMEOUT_MS);
+    await evaluate(cdp, `fetch("/api/documents/${pickerDocumentId}", { method: "DELETE" })`);
+    await rm(imageDir, { recursive: true, force: true });
+    imageDir = null;
 
     // Markdown mode is a view over the same document: the paper turns into
     // editable source lines, typing Markdown is saved as the usual semantic
@@ -2568,7 +2610,10 @@ async function main() {
       "the page title becomes the linked label and is saved",
       insertedLink?.text === "Link target page" &&
         insertedLink.href === targetHref &&
-        await waitForSavedLinkContent(linkPages.blank, 'href="' + targetHref + '">Link target page</a>'),
+        await waitForSavedLinkContent(linkPages.blank, 'href="' + targetHref + '"') &&
+        await evaluate(cdp, "(async () => { const doc = await (await fetch('/api/documents/" + linkPages.blank +
+          "')).json(); const template = document.createElement('template'); template.innerHTML = doc.content; " +
+          "return template.content.querySelector('a')?.textContent === 'Link target page'; })()"),
       JSON.stringify(insertedLink),
     );
 
@@ -2897,7 +2942,9 @@ async function main() {
       await evaluate(cdp, `(() => {
         const menu = document.getElementById("moreFormattingMenu");
         const box = menu.getBoundingClientRect();
-        return !menu.hidden && menu.querySelectorAll("button").length === 7 &&
+        return !menu.hidden && Array.from(menu.querySelectorAll("button"),
+          b => b.dataset.command || b.id).join(",") ===
+          "undo,redo,alignButton,underline,strikeThrough,tableButton,imageButton,removeFormat" &&
           box.left >= 0 && box.right <= window.innerWidth && document.activeElement.id === "docInput";
       })()`),
     );
@@ -3311,6 +3358,8 @@ async function main() {
 
     await clickFirstLine();
     await pressKey("a", "KeyA", 65, 2);
+    // The dialog checks above intentionally leave a link on this selection.
+    await evaluate(cdp, `document.querySelector('[data-command="removeFormat"]').click()`);
     await cdp.send("Input.insertText", { text: "Last draft before deletion." });
     await evaluate(
       cdp,
@@ -3349,7 +3398,7 @@ async function main() {
       cdp,
       `(async () => (await (await fetch("/api/documents/" + ${JSON.stringify(dialogTypingId)})).json()).content)()`,
     );
-    check("the restored document includes the latest edit", restoredDraft === "<p>Last draft before deletion.</p>");
+    equal("the restored document includes the latest edit", restoredDraft, "<p>Last draft before deletion.</p>");
     await clickSelector("#recentlyDeletedClose");
 
     // The library's card menu is placed by CSS rather than measured, and in
@@ -4659,6 +4708,7 @@ async function main() {
     ).catch(() => null);
 
     async function openNewDraft() {
+      await waitForExpression(cdp, 'document.getElementById("newDocument")', PAGE_TIMEOUT_MS);
       await evaluate(cdp, `document.getElementById("newDocument").click()`);
       await waitForPage(cdp, base + "/doc/new/", PAGE_TIMEOUT_MS);
       await waitForEditor(cdp, PAGE_TIMEOUT_MS);
@@ -4715,7 +4765,9 @@ async function main() {
     await cdp.send("Input.insertText", { text: "Draft (with body text) remains" });
     const bodyDraftUrl = base + "/doc/" + bodyDraftId;
     await waitForPage(cdp, bodyDraftUrl, PAGE_TIMEOUT_MS);
+    const beforeReload = await evaluate(cdp, "performance.timeOrigin");
     await cdp.send("Page.reload");
+    await waitForExpression(cdp, "performance.timeOrigin !== " + beforeReload, PAGE_TIMEOUT_MS);
     await waitForEditor(cdp, PAGE_TIMEOUT_MS);
     equal(
       "an untitled draft with body text survives reload",
@@ -4836,7 +4888,9 @@ async function checkBoards(cdp, base, dataDir) {
     return rect.width > 0 && Math.abs(rect.left + rect.width / 2 - innerWidth / 2) <= 1
       && Math.abs(rect.top + rect.height / 2 - innerHeight / 2) <= 1;
   })()`));
-  await cdp.send("Emulation.clearDeviceMetricsOverride");
+  // The card description uses dvh. Set the actual desktop viewport since
+  // window size also includes browser chrome on some headless builds.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
   await evaluate(cdp, `[...document.querySelectorAll("#documentTypeOptions a")].find((link) => new URL(link.href).pathname === "/doc/new").click()`);
   await waitForPage(cdp, base + "/doc/new/", PAGE_TIMEOUT_MS);
@@ -6610,7 +6664,14 @@ async function checkDrawingTools(cdp, pressKey, getScene, saved, dataDir) {
       && image.getAttribute("opacity") === "0.65" && image.querySelector("image")?.hasAttribute("clip-path");
   })()`));
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await waitForExpression(cdp, "innerWidth === 390", PAGE_TIMEOUT_MS);
+  // Wait for Draw's ResizeObserver before converting scene coordinates into
+  // phone coordinates. The browser updates innerWidth before the view box.
+  await waitForExpression(cdp, `(() => {
+    const canvas = document.getElementById("drawingCanvas");
+    const { width, height } = canvas.getBoundingClientRect();
+    const view = canvas.viewBox.baseVal;
+    return innerWidth === 390 && Math.abs(view.width / view.height - width / height) < 0.001;
+  })()`, PAGE_TIMEOUT_MS);
   await gesture(pasted.start.map((value, index) => (value + pasted.end[index]) / 2));
   check("the image sidebar is reachable on a 390px screen", await evaluate(cdp, `(() => {
     const toggle = document.getElementById("drawingStyleToggle");
@@ -7155,16 +7216,13 @@ async function checkSpaces(cdp, base, dataDir) {
       && actions.scrollWidth <= actions.clientWidth + 1;
   })()`));
   check("the conflict keeps the browser edit and offers the disk version in a new tab", await evaluate(cdp, `(() => {
-    const text = Array.from(document.querySelectorAll(".doc-line"), line => line.textContent).join(" ");
+    const text = Array.from(document.querySelectorAll(".doc-line"), line => line.textContent).join("");
     const disk = document.getElementById("openDiskVersion");
     return text.includes("My unsaved edits") && disk.target === "_blank" && disk.pathname === location.pathname;
   })()`));
   equal("a stale autosave leaves the external edit on disk", await readFile(noteFile, "utf8"), newerDiskEdit);
   check("leaving the conflicted tab warns about unsaved edits", await evaluate(cdp,
     `!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`));
-  // The fixture has verified both copies. Let the next check leave this tab.
-  await evaluate(cdp, `window.addEventListener("beforeunload", event => event.stopImmediatePropagation(),
-    { capture: true, once: true })`);
   await cdp.send("Emulation.clearDeviceMetricsOverride");
   await checkBoardFileConflict(cdp, base, folder, space);
 
@@ -7269,7 +7327,8 @@ async function checkBoardFileConflict(cdp, base, folder, space) {
     body: JSON.stringify({ markdown: original }),
   });
   if (!created.ok) throw new Error("Could not create the conflict test board: " + created.status);
-  await cdp.send("Page.navigate", { url: boardUrl });
+  // Both versions were checked. Accept Chrome's real beforeunload prompt for this one navigation.
+  await cdp.leaveConflictedTab(boardUrl);
   const loaded = await waitForExpression(cdp,
     `document.getElementById("boardSource")?.value === ${JSON.stringify(original.replaceAll("\r\n", "\n"))}
       && (!document.getElementById("boardEditor").hidden || !document.getElementById("boardView").hidden)`, PAGE_TIMEOUT_MS);
@@ -7405,8 +7464,8 @@ async function checkSpellcheck(cdp, base, pressKey, tap) {
   check("tapping Right Alt opens spelling suggestions at the keyboard caret", await wait(
     `!spellingMenu.hidden && document.activeElement.matches(${JSON.stringify(receive)})`,
   ));
-  await pressKey("Enter", "Enter", 13, 0);
-  check("Enter applies the spelling suggestion and returns to typing", await evaluate(cdp,
+  await pressKey("Enter", "Enter", 13, 0, "\r");
+  check("Enter applies the spelling suggestion and returns to typing", await wait(
     `${firstLine}.textContent === "We receive letters." && document.activeElement.id === "docInput"`));
   await pressKey("z", "KeyZ", 90, 2);
   check("undo restores the misspelling after a keyboard correction", await wait(

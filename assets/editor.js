@@ -1,6 +1,7 @@
 // Grapho's editor page: loads a document, owns the pretext-backed editor, and
 // handles saving, formatting, links, images, and export.
 
+import { syncActive, watchTransfers } from "./transfer-events.js";
 import {
   IMAGE_RADIUS_DEFAULT,
   IMAGE_RADIUS_LIMIT,
@@ -51,6 +52,7 @@ const state = {
   fileConflict: false,
   imageEntry: null,
   imageBusy: false,
+  pendingImageImports: 0,
   linkAnchor: null,
   contextHeadingAnchor: "",
   toastTimer: null,
@@ -587,6 +589,7 @@ function saveNow() {
       state.savedContent = payload.content;
       state.fileRevision = saved.file_revision || null;
       state.saving = false;
+      if (state.fileConflict) return false;
       state.saveErrorNotified = false;
       hideSaveStatus();
 
@@ -599,12 +602,8 @@ function saveNow() {
       state.dirty = true;
       showSaveStatus();
 
-      if (error.status === 412) {
-        state.fileConflict = true;
-        els.saveStatus.lastElementChild.textContent = "File changed";
-        els.saveStatus.title = "The file changed on disk. View your options.";
-        els.saveStatus.setAttribute("aria-label", els.saveStatus.title);
-        showToast("The file changed on disk. Autosave is paused.", true);
+      if (state.fileConflict || error.status === 412 || (!state.draft && error.status === 404)) {
+        pauseForChange();
         return false;
       }
 
@@ -677,7 +676,8 @@ function handlePageLink(event, beforeLeave) {
 }
 
 function persistBeforeLeaving(event) {
-  if ((state.fileRevision && !state.fileRevision.startsWith("local-") || state.fileConflict) && (state.dirty || state.saving)) {
+  if ((state.fileRevision && !state.fileRevision.startsWith("local-") || state.fileConflict || syncActive())
+      && (state.dirty || state.saving || hasPendingImages())) {
     event.preventDefault();
     event.returnValue = true;
     return;
@@ -707,6 +707,18 @@ function hideSaveStatus() {
 
 function showSaveStatus() {
   els.saveStatus.hidden = false;
+}
+
+function pauseForChange() {
+  if (state.fileConflict) return;
+  state.fileConflict = true;
+  window.clearTimeout(state.saveTimer);
+  window.clearTimeout(state.retryTimer);
+  showSaveStatus();
+  els.saveStatus.lastElementChild.textContent = "File changed";
+  els.saveStatus.title = "The saved document changed. View your options.";
+  els.saveStatus.setAttribute("aria-label", els.saveStatus.title);
+  showToast("The saved document changed. Autosave is paused. Your edits are still in this tab.", true);
 }
 
 function openFileConflict() {
@@ -744,12 +756,12 @@ function bindEvents() {
   });
 
   els.saveStatus.addEventListener("click", () => {
-    if (!state.loaded || state.saving) {
+    if (!state.loaded) {
       return;
     }
     if (state.fileConflict) {
       openFileConflict();
-    } else if (state.dirty) {
+    } else if (state.dirty && !state.saving) {
       saveNow();
     }
   });
@@ -2498,6 +2510,10 @@ function imageFilesFrom(list) {
   return Array.from(list || []).filter((file) => file && /^image\//.test(file.type));
 }
 
+function hasPendingImages() {
+  return state.imageBusy || state.pendingImageImports > 0;
+}
+
 async function addImages(files) {
   const images = imageFilesFrom(files);
   if (!images.length) {
@@ -2507,6 +2523,9 @@ async function addImages(files) {
 
   let added = 0;
   for (const file of images) {
+    // Two pastes can overlap. An incoming revision must not reload the tab
+    // while either picture is decoding, before insertImage marks it dirty.
+    state.pendingImageImports++;
     try {
       const prepared = await prepareImage(file);
       const block = editor.getDocument()[editor.getSelection().focus.block];
@@ -2525,6 +2544,8 @@ async function addImages(files) {
       added += 1;
     } catch (error) {
       showToast(error && error.message ? error.message : "That image couldn't be added.", true);
+    } finally {
+      state.pendingImageImports--;
     }
   }
 
@@ -2933,7 +2954,7 @@ function handleDocumentMenuAction(event) {
   switch (item.dataset.docAction) {
     case "history":
       import("./history.js").then(({ openHistory }) => openHistory(els.documentMenuButton, async () => {
-        if (state.imageBusy || !await flushBeforeLeaving() || state.draft || state.fileConflict) return null;
+        if (hasPendingImages() || !await flushBeforeLeaving() || state.draft || state.fileConflict) return null;
         return { id: state.documentId, revision: state.fileRevision };
       }));
       break;
@@ -3886,7 +3907,7 @@ async function request(path, options) {
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && !state.saving && !state.dirty && !state.fileConflict) {
       // The session ended while the editor was open. Sign in, then come back.
       window.location.assign(
         "/login?next=" + encodeURIComponent(window.location.pathname + window.location.search),
@@ -3903,10 +3924,13 @@ async function request(path, options) {
     }
     const failure = new Error(payload && payload.error ? payload.error : message);
     failure.status = response.status;
-    failure.userMessage = failure.message;
+    failure.userMessage = response.status === 401
+      ? "Your session ended. Sign in from another tab to save your edits."
+      : failure.message;
     throw failure;
   }
 
+  observeSync(response);
   if (response.status === 204) {
     return null;
   }
@@ -3925,3 +3949,12 @@ function showToast(message, isError) {
     els.toast.classList.remove("is-visible");
   }, 2600);
 }
+
+const observeSync = watchTransfers({
+  documentId: () => state.documentId,
+  scope: () => state.spellingSpace || "general",
+  revision: () => state.fileRevision,
+  busy: () => state.dirty || state.saving || hasPendingImages() || state.fileConflict || state.paperDrag ||
+    editor?.composing || editor?.imageDrag || editor?.imageResize || els.linkDialog?.open,
+  conflict: pauseForChange,
+});

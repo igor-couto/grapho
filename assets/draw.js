@@ -1,3 +1,4 @@
+import { watchTransfers } from "./transfer-events.js";
 import { createDrawingTools } from "./draw-tools.js";
 import { createDrawingStyle } from "./draw-style.js";
 import { createDrawingImageActions } from "./draw-image.js";
@@ -60,6 +61,7 @@ let savedBackground = DEFAULT_BACKGROUND;
 let savePromise = null;
 let imageImport = null;
 let fileRevision;
+let fileConflict = false;
 let pastedPayload = null;
 let pasteCount = 0;
 // The last drawing payload this page wrote to the clipboard. The system
@@ -578,6 +580,20 @@ document.getElementById("drawingRetry").addEventListener("click", () => {
   else loadDrawing();
 });
 
+document.getElementById("drawingDownloadEdits").addEventListener("click", async () => {
+  tools.finishText();
+  tools.finishLine();
+  await imageImport;
+  // The live file contains just the scene. Its title belongs in the filename.
+  const { title: name, ...scene } = drawingSnapshot();
+  const url = URL.createObjectURL(new Blob([JSON.stringify(scene)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name.replace(/[\\/:*?"<>|]/g, "_") + " unsaved.drawing.json";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
 library.addEventListener("click", async (event) => {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   tools.finishText();
@@ -762,7 +778,7 @@ function updateSaveStatus() {
 function queueSave() {
   window.clearTimeout(saveTimer);
   syncUnloadGuard();
-  if (savePromise) return;
+  if (savePromise || fileConflict) return;
   if (hasChanges()) {
     saveTimer = window.setTimeout(saveDrawing, 350);
   } else {
@@ -786,6 +802,7 @@ function saveDrawing() {
   window.clearTimeout(saveTimer);
   if (savePromise) return savePromise;
   if (!hasChanges()) return Promise.resolve(true);
+  if (fileConflict) return Promise.resolve(false);
   status.textContent = "Saving…";
   savePromise = persistDrawing(drawingSnapshot(), background);
   syncUnloadGuard();
@@ -804,6 +821,7 @@ async function persistDrawing(drawing, savedBackgroundSnapshot) {
     savedTitle = await requestDrawing(target, drawing);
     savedElements = drawing.elements;
     savedBackground = savedBackgroundSnapshot;
+    if (fileConflict) return false;
     if (title === drawing.title) {
       title = savedTitle;
       if (document.activeElement !== titleInput) titleInput.value = title;
@@ -817,7 +835,8 @@ async function persistDrawing(drawing, savedBackgroundSnapshot) {
     saved = true;
   } catch (error) {
     status.textContent = "Unsaved";
-    showError(error.message);
+    if (fileConflict || error.status === 412 || (!isDraft && error.status === 404)) pauseForChange();
+    else showError(error.message);
   } finally {
     savePromise = null;
     syncUnloadGuard();
@@ -840,8 +859,11 @@ async function requestDrawing(target, drawing) {
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     if (response.status === 413) throw new Error(error?.error || "This drawing is too large to save.");
-    throw new Error(error?.error || (drawing ? "Couldn't save this drawing." : "Couldn't open this drawing."));
+    const failure = new Error(error?.error || (drawing ? "Couldn't save this drawing." : "Couldn't open this drawing."));
+    failure.status = response.status;
+    throw failure;
   }
+  observeSync(response);
   const value = await response.json();
   fileRevision = response.headers.get("x-grapho-revision");
   return value;
@@ -851,3 +873,23 @@ function showError(message) {
   errorMessage.textContent = message;
   errorNotice.hidden = !message;
 }
+
+function pauseForChange() {
+  fileConflict = true;
+  window.clearTimeout(saveTimer);
+  document.getElementById("drawingRetry").hidden = true;
+  document.getElementById("drawingDownloadEdits").hidden = false;
+  const saved = document.getElementById("drawingOpenDisk");
+  saved.href = "/doc/" + id;
+  saved.hidden = false;
+  showError("The saved drawing changed. Autosave is paused. Your edits are still in this tab.");
+  updateSaveStatus();
+}
+
+const observeSync = watchTransfers({
+  documentId: () => id,
+  revision: () => fileRevision,
+  busy: () => hasChanges() || savePromise || fileConflict || imageImport || tools.hasPendingText() ||
+    tools.hasPendingLine() || canvas.matches(":active") || document.querySelector("dialog[open]"),
+  conflict: pauseForChange,
+});

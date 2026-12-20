@@ -1,3 +1,4 @@
+import { watchTransfers } from "./transfer-events.js";
 import {
   extensionEnabled,
   loadExtensions,
@@ -26,6 +27,7 @@ import {
     duplicating: new Set(),
     converting: new Set(),
     busy: false,
+    reloadPending: false,
     pending: null,
     returnFocus: null,
     deletedLoad: 0,
@@ -384,6 +386,7 @@ import {
 
   async function loadDocuments() {
     if (state.busy) {
+      state.reloadPending = true;
       return;
     }
 
@@ -427,6 +430,10 @@ import {
         els.documents.setAttribute("aria-busy", "false");
       }
       els.searchDocuments.disabled = state.loaded && state.unavailableSpaces.has(state.space);
+      if (state.reloadPending) {
+        state.reloadPending = false;
+        loadDocuments();
+      }
     }
   }
 
@@ -878,6 +885,10 @@ import {
   }
 
   function syncCard(card, document) {
+    if (card.previewFilled && card.document.preview !== document.preview) {
+      card.previewFilled = false;
+      card.preview.replaceChildren();
+    }
     card.document = document;
     syncCardMenu(card);
     card.element.classList.toggle("is-board", Boolean(document.board));
@@ -1563,6 +1574,7 @@ import {
       throw requestError;
     }
 
+    observeSync(response);
     if (response.status === 204) {
       return null;
     }
@@ -1585,4 +1597,12 @@ import {
       els.toast.classList.remove("is-visible");
     }, isError ? 5000 : 3200);
   }
+
+  const observeSync = watchTransfers({
+    refresh() {
+      if (!els.documents) return;
+      loadDocuments();
+      if (els.recentlyDeletedDialog.open) loadRecentlyDeleted();
+    },
+  });
 })();

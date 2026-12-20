@@ -31,6 +31,9 @@ use crate::store::{
     EXTENSION_NAMES,
 };
 
+mod portable;
+mod sync;
+
 const BODY_LIMIT_BYTES: usize = 24 * 1024 * 1024;
 /// A login is one short JSON object, not a document.
 const LOGIN_BODY_LIMIT_BYTES: usize = 4 * 1024;
@@ -86,9 +89,13 @@ pub struct AppState {
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// Zero means unlimited. Drawing saves read this without opening the settings file.
     drawing_limit_mib: Arc<AtomicUsize>,
+    transfer: Arc<tokio::sync::Mutex<Option<crate::store::history::portable::Package>>>,
+    sync: Arc<sync::Service>,
+    shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 pub struct ServerOptions {
+    pub shutdown: tokio::sync::watch::Sender<bool>,
     pub data_dir_source: Source,
     pub settings_file: Option<PathBuf>,
     pub backups: Arc<BackupMirror>,
@@ -97,12 +104,15 @@ pub struct ServerOptions {
 }
 
 pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOptions) -> Router {
-    let drawing_limit_mib = options
+    let saved = options
         .settings_file
         .as_deref()
-        .and_then(|file| settings::read(file).drawing_limit_mib)
+        .map(settings::read)
         .unwrap_or_default();
+    let drawing_limit_mib = saved.drawing_limit_mib.unwrap_or_default();
     let state = AppState {
+        sync: sync::Service::load(options.settings_file.as_deref(), saved.sync_instance),
+        shutdown: options.shutdown,
         store,
         auth,
         data_dir_source: options.data_dir_source,
@@ -113,7 +123,9 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         oauth: Arc::new(OAuthStore::new()),
         settings_lock: Arc::new(tokio::sync::Mutex::new(())),
         drawing_limit_mib: Arc::new(AtomicUsize::new(drawing_limit_mib)),
+        transfer: Default::default(),
     };
+    sync::start(&state);
 
     // Everything that can read or change a document belongs on this router. A
     // route added anywhere else is public, which is why the public list below is
@@ -132,11 +144,26 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
         .route("/storage", get(storage_page))
         .route("/shortcuts", get(shortcuts_page))
         .route("/api/storage", get(get_storage).put(update_storage))
+        .route("/api/sync", get(sync::list))
+        .route("/api/sync/events", get(sync::events))
+        .route("/api/sync/{action}", post(sync::manage))
+        .route("/api/sync/{id}/compare/{document}", get(sync::compare))
         .route(
             "/api/storage/drawing-limit",
             put(update_drawing_limit).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/api/storage/spaces", post(add_space))
+        .route("/api/storage/spaces/{id}/export", post(portable::export))
+        .route("/api/storage/import", post(portable::upload))
+        .route(
+            "/api/storage/import/{ticket}",
+            post(portable::review).delete(portable::cancel),
+        )
+        .route("/api/storage/import/{ticket}/apply", post(portable::apply))
+        .route(
+            "/api/storage/import/{ticket}/compare/{id}",
+            get(portable::compare),
+        )
         .route("/api/storage/spaces/{id}", put(update_space))
         // A Space with its own folder can take in Markdown written outside
         // Grapho; the browser asks for that check or leaves it to page loads.
@@ -221,6 +248,8 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
 
     protected
         .merge(public)
+        // Separate machine credential. No session or password ever grants a peer call.
+        .route("/api/peer/{action}", post(sync::peer))
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -418,7 +447,17 @@ async fn asset(Path(path): Path<String>) -> Response {
 /// Pages redirect to the login screen so a bookmark still works after signing in;
 /// API calls get a 401 the browser UI can act on.
 async fn require_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let Some(auth) = state.auth else {
+    let mut response = authorize(&state, request, next).await;
+    if state.sync.active() && response.status().is_success() {
+        response
+            .headers_mut()
+            .insert("x-grapho-sync", HeaderValue::from_static("1"));
+    }
+    response
+}
+
+async fn authorize(state: &AppState, request: Request, next: Next) -> Response {
+    let Some(auth) = &state.auth else {
         return next.run(request).await;
     };
 
@@ -868,13 +907,7 @@ async fn add_spelling_word(
     Json(payload): Json<AddSpellingWordRequest>,
 ) -> Result<Json<BTreeSet<String>>, ApiError> {
     let word = payload.word.trim().to_lowercase().replace('\u{2019}', "'");
-    let valid = word.encode_utf16().count() <= 40
-        && word.split('\'').all(|part| {
-            let mut chars = part.chars();
-            chars.next().is_some_and(char::is_alphabetic)
-                && chars.all(|c| c.is_alphabetic() || ('\u{0300}'..='\u{036f}').contains(&c))
-        });
-    if !valid {
+    if !crate::store::valid_word(&word) {
         return Err(ApiError::bad_request(
             "Add one word of up to 40 characters.",
         ));
@@ -1102,6 +1135,8 @@ impl BackupView {
 /// which folders mirror them, and whether this user can change any of it.
 #[derive(Serialize)]
 struct StorageView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sync: Vec<sync::Status>,
     path: String,
     source: Source,
     editable: bool,
@@ -1156,6 +1191,7 @@ async fn storage_view(state: &AppState) -> StorageView {
         .collect();
 
     StorageView {
+        sync: state.sync.statuses().await,
         path: path.display().to_string(),
         source,
         // A folder chosen in the environment belongs to whoever started Grapho;
@@ -2331,7 +2367,7 @@ mod tests {
         drive: Drive,
     ) -> (Router, PathBuf, Arc<Store>) {
         let directory = std::env::temp_dir().join(format!("grapho-api-test-{}", Uuid::new_v4()));
-        let (app, _, store) = build_test_app(&directory, password, drive).await;
+        let (app, _, store, _) = build_test_app(&directory, password, drive).await;
         (app, directory, store)
     }
 
@@ -2340,7 +2376,7 @@ mod tests {
         password: Option<&str>,
         drive: Drive,
     ) -> (Router, Arc<BackupMirror>) {
-        let (app, backups, _) = build_test_app(directory, password, drive).await;
+        let (app, backups, _, _) = build_test_app(directory, password, drive).await;
         (app, backups)
     }
 
@@ -2348,7 +2384,13 @@ mod tests {
         directory: &std::path::Path,
         password: Option<&str>,
         drive: Drive,
-    ) -> (Router, Arc<BackupMirror>, Arc<Store>) {
+    ) -> (
+        Router,
+        Arc<BackupMirror>,
+        Arc<Store>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        let shutdown = tokio::sync::watch::Sender::new(false);
         let store = Arc::new(
             Store::load(directory.to_owned())
                 .await
@@ -2369,6 +2411,7 @@ mod tests {
             store.clone(),
             auth,
             ServerOptions {
+                shutdown: shutdown.clone(),
                 data_dir_source: Source::Default,
                 settings_file: Some(settings_file),
                 backups: backups.clone(),
@@ -2376,7 +2419,67 @@ mod tests {
                 secrets,
             },
         );
-        (app, backups, store)
+        (app, backups, store, shutdown)
+    }
+
+    #[tokio::test]
+    async fn sync_event_stream_ends_on_graceful_shutdown() {
+        use futures_util::StreamExt;
+        use serde_json::json;
+        let directory = std::env::temp_dir().join(format!("grapho-sync-events-{}", Uuid::new_v4()));
+        let (app, _, _, shutdown) = build_test_app(&directory, None, Drive::new()).await;
+        let events = || app.clone().oneshot(get("/api/sync/events"));
+        assert_eq!(events().await.unwrap().status(), StatusCode::NO_CONTENT);
+        let create = post_json("/api/storage/spaces", json!({"name":"Project"}));
+        let storage = json_body(app.clone().oneshot(create).await.unwrap()).await;
+        let space = &storage["spaces"][0]["id"];
+        let local = |mut request: Request| {
+            request.extensions_mut().insert(ConnectInfo(
+                "127.0.0.1:23333".parse::<SocketAddr>().unwrap(),
+            ));
+            app.clone().oneshot(request)
+        };
+        let invite = local(post_json("/api/sync/invite", json!({"space":space})))
+            .await
+            .unwrap();
+        let invitation = json_body(invite).await;
+        let pc = Uuid::new_v4();
+        let peer = |action: &str, body, token: &str| {
+            let mut request = post_json(&format!("/api/peer/{action}"), body);
+            let h = request.headers_mut();
+            h.insert("x-grapho-protocol", HeaderValue::from_static("1"));
+            h.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            h.insert("x-grapho-instance", pc.to_string().parse().unwrap());
+            for (name, field) in [("pair", "id"), ("target", "instance"), ("space", "space")] {
+                let key = format!("x-grapho-{name}").parse::<HeaderName>().unwrap();
+                h.insert(key, invitation[field].as_str().unwrap().parse().unwrap());
+            }
+            local(request)
+        };
+        let preview = peer(
+            "hello",
+            json!([pc, space, "PC"]),
+            invitation["code"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let grant = json_body(preview).await;
+        assert_eq!(events().await.unwrap().status(), StatusCode::NO_CONTENT);
+        let activation = peer("activate", space.clone(), grant[2].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(activation.status(), StatusCode::OK);
+        let mut stream = events().await.unwrap().into_body().into_data_stream();
+        assert!(stream.next().await.unwrap().is_ok());
+        shutdown.send_replace(true);
+        assert!(tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .is_none());
+        tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
     pub(super) fn get(uri: &str) -> Request {
@@ -5914,6 +6017,7 @@ mod tests {
             store,
             None,
             ServerOptions {
+                shutdown: tokio::sync::watch::Sender::new(false),
                 data_dir_source: Source::Environment,
                 settings_file: Some(settings_file),
                 backups,

@@ -7,8 +7,13 @@ services:
       - "127.0.0.1:${GRAPHO_PORT:-25265}:25265"
     volumes:
       - grapho-data:/data
+      - grapho-config:/config
+    tmpfs:
+      - /tmp:uid=65534,gid=65534,mode=0700
     read_only: true
 
 volumes:
   grapho-data:
     name: grapho-data
+  grapho-config:
+    name: grapho-config

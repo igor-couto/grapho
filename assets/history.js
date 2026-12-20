@@ -349,7 +349,7 @@ function changes(target, before, after) {
   target.append(diff);
 }
 
-function documentChanges(target, before, after) {
+function documentChanges(target, before, after, first = "Previous image", second = "Current image") {
   // Compare the writing as it appears on the page. Pictures have their own
   // visual comparison, with no attachment paths mixed into the words.
   function read(data) {
@@ -374,7 +374,7 @@ function documentChanges(target, before, after) {
     for (const image of [old, next]) {
       if (!image) continue;
       const frame = node("figure");
-      const label = image === old ? "Previous image" : "Current image";
+      const label = image === old ? first : second;
       frame.append(node("figcaption", label + (image.alt ? " · " + image.alt : "")), image);
       pictures.append(frame);
     }
@@ -423,7 +423,20 @@ function boardChanges(target, before, after) {
   for (const line of added) target.append(node("ins", line, "history-change"));
 }
 
-async function drawings(target, versions, label) {
+export async function showTransferComparison(target, local, incoming) {
+  if (local.kind === "drawing" && incoming.kind === "drawing") {
+    await drawings(target, [local, incoming], "Local", "Incoming");
+  } else if (local.kind === "board" && incoming.kind === "board") {
+    boardChanges(target, local, incoming);
+  } else {
+    documentChanges(target, local, incoming, "Local image", "Incoming image");
+  }
+  if (local.width !== incoming.width) {
+    target.append(node("p", "Paper width changes from " + (local.width || "default") + " to " + (incoming.width || "default") + "."));
+  }
+}
+
+async function drawings(target, versions, label, second = "Current") {
   const { elementWorldBounds, renderElement } = await import("./draw-geometry.js");
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const { scene } of versions) {
@@ -453,7 +466,7 @@ async function drawings(target, versions, label) {
       ink.append(renderElement({ ...element, id: "history-" + i + "-" + element.id }));
     }
     svg.append(ink);
-    figure.append(node("figcaption", (i ? "Current" : label) + " · " + scene.elements.length + (scene.elements.length === 1 ? " object" : " objects")), svg);
+    figure.append(node("figcaption", (i ? second : label) + " · " + scene.elements.length + (scene.elements.length === 1 ? " object" : " objects")), svg);
     grid.append(figure);
   }
 }

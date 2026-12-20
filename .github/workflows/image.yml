@@ -78,10 +78,10 @@ jobs:
             ctx="$RUNNER_TEMP/ctx-${arch//\//-}"
 
             rm -rf "$ctx"
-            mkdir -p "$ctx/rootfs/data"
+            mkdir -p "$ctx/rootfs/data" "$ctx/rootfs/config" "$ctx/rootfs/tmp"
 
-            # The /data entry must exist and belong to 65534, which a COPY
-            # instruction cannot express on a scratch image.
+            # Named volumes inherit the owner of the empty directories.
+            # Transfers also need writable temporary storage on scratch.
             tar --numeric-owner --owner=65534 --group=65534 \
               -cf "$ctx/rootfs.tar" -C "$ctx/rootfs" .
 
@@ -129,7 +129,8 @@ jobs:
             echo
             echo '```'
             echo "docker run -d --name grapho \\"
-            echo "  -p 127.0.0.1:25265:25265 -v grapho-data:/data \\"
+            echo "  -p 127.0.0.1:25265:25265 \\"
+            echo "  -v grapho-data:/data -v grapho-config:/config \\"
             echo "  --restart unless-stopped $image:${TAG#v}"
             echo '```'
             echo

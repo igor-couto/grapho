@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 pub type ImageAttributes = BTreeMap<String, Vec<BTreeMap<String, String>>>;
 
-const IMAGE_ATTRIBUTES: &[&str] = &[
+pub(crate) const IMAGE_ATTRIBUTES: &[&str] = &[
     "class",
     "width",
     "height",
@@ -933,6 +933,17 @@ fn render(markdown: &str) -> String {
         rest = next;
     }
     out
+}
+
+pub(crate) fn image_references(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    replace_image_sources(&render(source), |opening| {
+        if let Some((_, name)) = attributes(opening).find(|(k, _)| *k == "src") {
+            names.push(name.chars().take(120).collect());
+        }
+        None
+    });
+    names
 }
 
 pub fn decode(

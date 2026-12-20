@@ -243,6 +243,7 @@ impl Store {
         for metadata in previous {
             clean_document_files(&metadata, &state.directory).await;
         }
+        state.connected.changed(Some(id));
         Ok(imported_ids)
     }
 
@@ -317,6 +318,8 @@ impl Store {
         }
         let previous_file = state.documents[&id].markdown_file;
         state.documents.insert(id, document.clone());
+        state.connected.changed(metadata.space_id);
+        state.connected.changed(space_id);
         if moving {
             let mut unchanged = true;
             if let Some(expected) = previous_file {
@@ -340,7 +343,7 @@ impl Store {
     /// The folder is read without holding the write lock, and the commit checks
     /// the index again, so a save or rename that lands meanwhile still wins.
     pub async fn reload_space(&self, id: Uuid) -> Result<Reloaded, SpaceError> {
-        let (folder, known) = {
+        let (folder, known, connected) = {
             let state = self.state.read().await;
             let space = state.index.spaces.get(&id).ok_or(SpaceError::Missing)?;
             let folder = space.folder.clone().ok_or(SpaceError::NoFolder)?;
@@ -354,9 +357,9 @@ impl Store {
                 .filter(|metadata| metadata.space_id == Some(id))
                 .map(|metadata| filename_key(&metadata.filename))
                 .collect();
-            (folder, known)
+            (folder, known, state.connected.active.contains(&id))
         };
-        let scan = scan_new_markdown(&folder, id, &known).await;
+        let scan = scan_new_markdown(&folder, id, &known, connected).await;
         self.note_watch_attempt(id).await;
         let SpaceScan {
             documents,
@@ -398,11 +401,19 @@ impl Store {
             imported.push(document);
         }
         if !imported.is_empty() {
+            if connected {
+                // Never give a possible external rename a second document ID.
+                state
+                    .require_connected_files(id)
+                    .await
+                    .map_err(SpaceError::Store)?;
+            }
             state.track_imports(&mut index, &mut imported).await?;
             state.commit_index(index, &[]).await?;
             for document in &imported {
                 state.documents.insert(document.id, document.clone());
             }
+            state.connected.changed(Some(id));
         }
         Ok(Reloaded {
             documents: imported,
@@ -453,6 +464,7 @@ impl Store {
         state.commit_index(index, &[]).await?;
         // The next library load checks a newly watched folder right away.
         state.last_watch.remove(&id);
+        state.connected.changed(Some(id));
         Ok(watch)
     }
 
@@ -472,7 +484,7 @@ impl Store {
             .collect()
     }
 
-    async fn watch_is_due(&self, id: Uuid) -> bool {
+    pub(super) async fn watch_is_due(&self, id: Uuid) -> bool {
         let state = self.state.read().await;
         state.index.spaces.get(&id).is_some_and(|space| {
             space.watch
@@ -552,7 +564,11 @@ impl State {
         Ok(())
     }
 
-    async fn commit_index(&mut self, index: LibraryIndex, created: &[PathBuf]) -> io::Result<()> {
+    pub(super) async fn commit_index(
+        &mut self,
+        index: LibraryIndex,
+        created: &[PathBuf],
+    ) -> io::Result<()> {
         let path = self.directory.join(INDEX_FILE);
         let write = async { write_data_file(&path, &index_bytes(&index)?).await };
         if let Err(error) = write.await {
@@ -630,6 +646,7 @@ async fn scan_new_markdown(
     folder: &Path,
     space: Uuid,
     known: &HashSet<String>,
+    connected: bool,
 ) -> Result<SpaceScan, SpaceError> {
     let listing = async {
         let mut entries = fs::read_dir(folder).await?;
@@ -648,6 +665,9 @@ async fn scan_new_markdown(
                 continue;
             };
             if has_suffix(filename, MARKDOWN_SUFFIX) {
+                if connected && super::connected::temporary(filename) {
+                    continue;
+                }
                 files.push(filename.to_owned());
             }
         }

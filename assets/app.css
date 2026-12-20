@@ -5317,6 +5317,9 @@ body.is-resizing-paper * {
 }
 
 .doc-input {
+  /* The keyboard proxy sits at the caret. Never let it intercept a second
+     tap on the link under that caret after dismissing Edit link. */
+  pointer-events: none;
   position: absolute;
   left: 0;
   top: 0;
@@ -5837,4 +5840,62 @@ body.is-resizing-paper * {
   .history-scenes { flex-direction: column; }
   .history-scenes svg.drawing-background-preview { height: 170px; }
   .board-actions .button { padding-inline: 8px; }
+}
+
+/* Storage's portable Space review keeps the actions within thumb reach. */
+.space-transfers { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.space-transfers button { min-height: 40px; }
+.transfer-dialog { width: min(590px, calc(100vw - 28px)); }
+.transfer-dialog .modal-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 40px);
+  overflow-wrap: anywhere;
+}
+.transfer-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  margin: 6px -4px 0;
+  scrollbar-gutter: stable;
+  min-height: 0;
+}
+.transfer-dialog .field, .transfer-dialog .field :is(select, input) { min-width: 0; max-width: 100%; }
+.transfer-dialog .field input[type="file"] { padding: 8px; }
+.transfer-dialog .modal-actions { margin-top: 16px; flex-wrap: wrap; }
+.transfer-dialog .field-error { max-height: 15vh; overflow: auto; }
+.transfer-review, .transfer-dialog [role="status"] { font-size: 13px; line-height: 1.55; }
+.transfer-review p, .transfer-dialog [role="status"]:not(:empty) { margin-top: 8px; color: var(--ink-soft); }
+.transfer-review details { border-top: 1px solid var(--line); margin-top: 10px; }
+.transfer-review summary { padding: 12px 0; cursor: pointer; font-weight: 600; }
+.transfer-review article { padding: 12px; margin-bottom: 8px; background: var(--bg-soft); border-radius: 9px; }
+.transfer-review article p { white-space: pre-wrap; }
+.transfer-review .field { margin-top: 10px; }
+#transferProgress { width: 100%; height: 6px; accent-color: var(--accent); }
+.transfer-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#syncDialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#syncIdentities strong { display: block; margin-top: 14px; font-size: 13px; }
+#syncIdentities p { font: 12px/1.6 var(--font-mono); color: var(--ink-soft); }
+#syncInvite {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-soft);
+  color: var(--ink);
+  font: 14px/1.4 var(--font-mono);
+  word-break: break-all;
+  resize: none;
+}
+#syncConnections article { padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#syncConnections .storage-status { margin-top: 4px; }
+#syncConnections .space-transfers { gap: 2px; margin: 4px -6px 10px; }
+#syncConnections [data-action="disconnect"], #syncRevoke { color: var(--danger); }
+@media (max-width: 480px) {
+  .storage-card .space-transfers { gap: 2px; margin-inline: -6px; }
+  .space-transfers .text-button { padding-inline: 8px; }
+  .transfer-review button { min-height: 40px; }
+  .transfer-dialog .modal-panel { padding: 18px; }
+  .transfer-dialog .button { padding-inline: 12px; min-height: 42px; }
+  .transfer-dialog .field :is(select, input) { font-size: 16px; }
 }
