@@ -140,7 +140,17 @@ impl Store {
         for (id, meta) in &entries {
             let name = &meta.filename;
             let current = stamp(&folder, name).await?;
-            for asset in meta.images.keys() {
+            if meta.drawing {
+                verified.files.insert(name.clone(), current);
+                if previous.get(name) == Some(&current) {
+                    continue;
+                }
+            }
+            // An outside edit can remove the reference and the image at
+            // once. The previous snapshot protects the old image, while the
+            // current body determines which live files are still required.
+            let source = read_source(&folder, name).await?;
+            for asset in meta.images.keys().filter(|name| source.contains(*name)) {
                 let stamp = stamp(&folder, asset).await?;
                 if previous.get(asset) != Some(&stamp)
                     && !asset.contains(&history::portable::hash_file(&folder.join(asset)).await?)
@@ -151,13 +161,7 @@ impl Store {
                 }
                 verified.files.insert(asset.clone(), stamp);
             }
-            if meta.drawing {
-                verified.files.insert(name.clone(), current);
-                if previous.get(name) == Some(&current) {
-                    continue;
-                }
-            }
-            self.inspect_body(&folder, *id, meta).await?;
+            self.inspect_body(&folder, *id, meta, source).await?;
         }
 
         // Only look for new names after verifying all existing ones. A
@@ -198,8 +202,12 @@ impl Store {
         entries: &[(Uuid, DocumentMetadata)],
     ) -> Result<(), StoreError> {
         for (_, meta) in entries {
-            for name in document_files_for(meta) {
-                stamp(folder, name).await?;
+            stamp(folder, &meta.filename).await?;
+            if !meta.images.is_empty() {
+                let source = read_source(folder, &meta.filename).await?;
+                for name in meta.images.keys().filter(|name| source.contains(*name)) {
+                    stamp(folder, name).await?;
+                }
             }
         }
         let (key, loaded) = spaces::load_folder(folder, entries.to_vec()).await?;
@@ -230,16 +238,13 @@ impl Store {
         folder: &Path,
         id: Uuid,
         meta: &DocumentMetadata,
+        source: String,
     ) -> Result<(), StoreError> {
-        let path = folder.join(&meta.filename);
-        let bytes = timeout(markdown_files::READ_TIMEOUT, fs::read(&path))
-            .await
-            .map_err(io::Error::from)??;
         {
             let state = self.state.read().await;
             let doc = state.documents.get(&id).ok_or(StoreError::FileChanged)?;
             if (meta.drawing || doc.markdown_file.is_some())
-                && doc.source().as_bytes() == bytes
+                && doc.source() == source
                 && !state.connected.recheck.contains(&id)
             {
                 if meta.timeline.is_none()
@@ -264,15 +269,26 @@ impl Store {
         }
         if meta.drawing {
             let doc = load_document(folder, id, &mut current.clone()).await?;
-            if doc.source().as_bytes() != bytes {
+            if doc.source() != source {
                 return Err(StoreError::FileChanged);
             }
-            drop(bytes);
+            drop(source);
             state.observe(doc).await
         } else {
             state.refresh_markdown(id).await
         }
     }
+}
+
+async fn read_source(folder: &Path, name: &str) -> Result<String, StoreError> {
+    let path = folder.join(name);
+    timeout(markdown_files::READ_TIMEOUT, fs::read_to_string(&path))
+        .await
+        .map_err(io::Error::from)?
+        .map_err(|error| StoreError::Corrupt {
+            path,
+            message: format!("could not read the document's body file: {error}"),
+        })
 }
 
 async fn stamp(folder: &Path, name: &str) -> Result<FileStamp, StoreError> {

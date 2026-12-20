@@ -56,7 +56,7 @@ pub(super) fn index_path(root: &Path, id: Uuid, generation: Uuid) -> PathBuf {
     folder(root, id).join(format!("{generation}.json"))
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -174,6 +174,34 @@ impl Snapshot {
 
     async fn read(dir: &Path, key: &str) -> io::Result<Self> {
         Ok(serde_json::from_slice(&object(dir, key).await?)?)
+    }
+
+    fn check_attachment_names(&self) -> Result<(), StoreError> {
+        if self
+            .attachments
+            .iter()
+            .any(|(name, key)| !name.contains(key))
+        {
+            return Err(StoreError::FileChanged);
+        }
+        Ok(())
+    }
+
+    // When a reference disappears, history may be the only remaining copy.
+    // This applies to outside edits as well as saves through the editor.
+    async fn verify_removed_assets(&self, dir: &Path, next: &Self) -> io::Result<()> {
+        for key in self
+            .attachments
+            .values()
+            .chain(self.embedded.iter().map(|(_, key)| key))
+        {
+            if !next.attachments.values().any(|k| k == key)
+                && !next.embedded.iter().any(|(_, k)| k == key)
+            {
+                object(dir, key).await?;
+            }
+        }
+        Ok(())
     }
 
     fn matches_source(&self, mut live: &str) -> bool {
@@ -497,21 +525,12 @@ impl State {
             }
         }
         let next = Snapshot::capture(&dir, live, doc, attrs, files).await?;
-        // If this edit removes an asset, its only surviving copy may be
-        // private. Verify it before the live file can be replaced or removed.
         if old.is_some() {
-            let prior = history.latest(&dir).await?;
-            for key in prior
-                .attachments
-                .values()
-                .chain(prior.embedded.iter().map(|(_, key)| key))
-            {
-                if !next.attachments.values().any(|k| k == key)
-                    && !next.embedded.iter().any(|(_, k)| k == key)
-                {
-                    object(&dir, key).await?;
-                }
-            }
+            history
+                .latest(&dir)
+                .await?
+                .verify_removed_assets(&dir, &next)
+                .await?;
         }
         history.due(&dir, now).await?;
         if let Some(restore) = restore {
@@ -580,7 +599,13 @@ impl State {
         let dir = folder(&self.directory, id);
         let live = self.folder_for(doc.space_id);
         let mut history = Timeline::load(&self.directory, old).await?;
-        if history.entries.is_empty() {
+        // A missing file at startup leaves an empty placeholder in the map.
+        // Its first readable body is the baseline, not an edit of a blank page.
+        let placeholder = old.markdown_file.is_none()
+            && old.raw_markdown.is_none()
+            && old.source().is_empty()
+            && self.tracked_markdown(id).is_some();
+        if history.entries.is_empty() && !placeholder {
             let previous = Snapshot::capture(
                 &dir,
                 live,
@@ -589,6 +614,7 @@ impl State {
                 &Files::new(),
             )
             .await?;
+            previous.check_attachment_names()?;
             history
                 .append(&dir, &previous, old.modified_at(), "Baseline", None, None)
                 .await?;
@@ -602,33 +628,41 @@ impl State {
             &Files::new(),
         )
         .await?;
-        if next
-            .attachments
-            .iter()
-            .any(|(name, key)| !name.contains(key))
-        {
-            return Err(StoreError::FileChanged);
-        }
-        let changed = next != history.latest(&dir).await?;
-        if changed {
-            history.due(&dir, now).await?;
+        next.check_attachment_names()?;
+        let changed = if history.entries.is_empty() {
             history
-                .checkpoint(&dir, now, "Before external edit")
+                .append(&dir, &next, doc.modified_at(), "Baseline", None, None)
                 .await?;
-            history
-                .append(&dir, &next, now, "External edit", None, None)
-                .await?;
-        }
-        let drawing = doc.drawing.is_some();
-        let rotate =
-            drawing && (doc.source() != old.source() || self.connected.recheck.contains(&id));
-        if rotate {
-            // Drawings use the generation alone for stale editor checks.
-            // Publish a new generation without rewriting the external file.
+            true
+        } else {
+            let prior = history.latest(&dir).await?;
+            let changed = next != prior;
+            if changed {
+                prior.verify_removed_assets(&dir, &next).await?;
+                history.due(&dir, now).await?;
+                history
+                    .checkpoint(&dir, now, "Before external edit")
+                    .await?;
+                history
+                    .append(&dir, &next, now, "External edit", None, None)
+                    .await?;
+            }
+            changed
+        };
+        // On startup the in-memory drawing already contains the new bytes.
+        // Its timeline still identifies the older scene in an open editor.
+        // Rotate now, even when the first sync scan has not run yet.
+        let rotate = doc.drawing.is_some()
+            && (changed || doc.source() != old.source() || self.connected.recheck.contains(&id));
+        if rotate || self.index.documents[&id].images != next.images {
+            // Atomically publish the observed generation and its live image
+            // ownership, leaving the external files themselves untouched.
             let generation = Uuid::new_v4();
             history.write(&self.directory, id, generation).await?;
             let mut index = self.index.clone();
-            index.documents.get_mut(&id).ok_or_else(invalid)?.timeline = Some(generation);
+            let meta = index.documents.get_mut(&id).ok_or_else(invalid)?;
+            meta.timeline = Some(generation);
+            meta.images = next.images;
             self.commit_index(index, &[index_path(&self.directory, id, generation)])
                 .await?;
             self.history
@@ -643,14 +677,7 @@ impl State {
         if changed {
             self.connected.observed(id, doc.space_id);
         }
-        if drawing && changed && !rotate {
-            // Startup read the new bytes before resuming the old timeline.
-            // Only a connected folder's first scan needs to rotate its
-            // generation for editors left open through that restart.
-            self.connected.recheck.insert(id);
-        } else {
-            self.connected.recheck.remove(&id);
-        }
+        self.connected.recheck.remove(&id);
         self.documents.insert(id, doc);
         Ok(())
     }

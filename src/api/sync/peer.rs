@@ -218,7 +218,7 @@ async fn hello(state: &AppState, bytes: &[u8], code: &str) -> Result<Response> {
     };
     let token = random()?;
     let s = summary(state, p.space, &p.origin).await?;
-    if p.space != remote_space && s.heads.is_empty() {
+    if p.space != remote_space && s.is_empty() {
         state
             .store
             .check_adoption(p.space, remote_space)

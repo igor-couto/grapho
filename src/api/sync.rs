@@ -4,7 +4,7 @@ use super::*;
 use crate::store::history::portable::{Apply, Options, Package, Review};
 use crate::store::sync::{Delta, Offer, Receiver, Summary};
 use serde_json::{json, Value};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Mutex, Notify};
 
@@ -197,6 +197,7 @@ pub(super) struct Service {
     worker: AtomicBool,
     wake: Notify,
     events: broadcast::Sender<String>,
+    change: AtomicU64,
     invite: Mutex<Option<Invite>>,
     preview: Mutex<Option<PreviewSlot>>,
     seed: Mutex<Option<Seed>>,
@@ -237,6 +238,11 @@ impl Service {
             file,
             instance,
             enabled: AtomicBool::new(!pairs.is_empty()),
+            change: AtomicU64::new(if pairs.is_empty() {
+                0
+            } else {
+                Uuid::new_v4().as_u64_pair().0
+            }),
             pairs: Mutex::new(pairs),
             worker: AtomicBool::new(false),
             wake: Notify::new(),
@@ -262,10 +268,20 @@ impl Service {
         self.pairs.lock().await.values().map(Pair::status).collect()
     }
 
+    // Compare the start of a document read with the start of its event stream.
+    // Status updates alone never invalidate a view. Use strings on the wire
+    // so JavaScript can compare the full token, including across restarts.
+    pub(super) fn change(&self) -> u64 {
+        self.change.load(Ordering::Acquire)
+    }
+
     pub(super) fn signal(&self, changed: &[Uuid]) {
-        let _ = self
-            .events
-            .send(json!({"status":true, "active": self.active(), "changed": changed}).to_string());
+        let mut event = json!({"status":true, "active": self.active(), "changed": changed});
+        if !changed.is_empty() {
+            let previous = self.change.fetch_add(1, Ordering::AcqRel);
+            event["change"] = json!(previous.wrapping_add(1).to_string());
+        }
+        let _ = self.events.send(event.to_string());
     }
 
     async fn save(&self, pairs: &Pairs) -> Result<()> {
@@ -350,18 +366,26 @@ pub(super) async fn events(State(state): State<AppState>, headers: HeaderMap) ->
         return StatusCode::NO_CONTENT.into_response();
     }
     let cookie = auth::session_token(&headers);
-    let initial = headers.contains_key("last-event-id");
+    // Subscribe before sampling the token so no commit falls between them.
+    let initial = json!({
+        "status": true,
+        "changed": [],
+        "refresh": headers.contains_key("last-event-id"),
+        "change": state.sync.change().to_string(),
+    })
+    .to_string();
     let stream = stream::unfold((receiver, Some(initial)), move |(mut rx, first)| {
         let auth = state.auth.clone();
         let cookie = cookie.clone();
         async move {
-            let refresh = |missed| json!({"status":true,"changed":[],"refresh":missed}).to_string();
-            let message = if let Some(reconnected) = first {
-                refresh(reconnected)
+            let message = if let Some(initial) = first {
+                initial
             } else {
                 match rx.recv().await {
                     Ok(message) => message,
-                    Err(broadcast::error::RecvError::Lagged(_)) => refresh(true),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        json!({"status":true,"changed":[],"refresh":true}).to_string()
+                    }
                     Err(_) => return None,
                 }
             };

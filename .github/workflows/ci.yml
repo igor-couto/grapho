@@ -37,3 +37,33 @@ jobs:
 
       - name: Test
         run: cargo test --locked --all-targets
+
+      - name: Install Node for sync tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Test paired Spaces, history and network recovery
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          node --test test/sync-events.test.mjs
+          node test/sync-spaces.mjs
+          node test/sync-divergence.mjs
+          node test/sync-network.mjs
+
+      - name: Test pairing and conflict review in Chrome
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: node test/app-check.mjs --sync --small
+
+  sync-docker:
+    name: Sync after replacing both containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node test/sync-docker.mjs

@@ -15,6 +15,13 @@ pub(crate) struct Summary {
     pub(crate) words: String,
 }
 
+impl Summary {
+    pub(crate) fn is_empty(&self) -> bool {
+        // Scoped words travel as a sorted JSON array, even without documents.
+        self.heads.is_empty() && self.words == digest(b"[]")
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Offer {

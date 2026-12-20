@@ -118,6 +118,21 @@ pub(super) async fn worker(state: AppState, mut changes: broadcast::Receiver<Uui
     }
 }
 
+async fn integrate(
+    state: &AppState,
+    p: &Pair,
+    mut package: Package,
+    conflicts: &mut BTreeSet<Uuid>,
+) -> Result<Summary> {
+    package.partial();
+    let plan = review(state, p, &package).await?;
+    conflicts.extend(plan.conflicts());
+    if !plan.unchanged() {
+        apply(state, p, &package, plan.auto()).await?;
+    }
+    summary(state, p.space, &p.origin).await
+}
+
 async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
     let seed = state.sync.seed.lock().await.take_if(|s| s.id == p.id);
     let client = Client::connected(state, p)?;
@@ -156,6 +171,7 @@ async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
     let mut moved: BTreeSet<_> = previous
         .heads
         .keys()
+        .chain(previous.conflicts.keys())
         .chain(previous.moved.iter())
         .filter(|id| local.heads.contains_key(id) != remote.heads.contains_key(id))
         .copied()
@@ -172,17 +188,11 @@ async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
         })
         .collect();
     if !pull.is_empty() || remote.words != local.words {
-        let mut package = match seed.filter(|s| s.local == local && s.remote == remote) {
+        let package = match seed.filter(|s| s.local == local && s.remote == remote) {
             Some(seed) => seed.package,
             None => client.pull(state, p, &remote, &pull).await?,
         };
-        package.partial();
-        let plan = review(state, p, &package).await?;
-        conflicts.extend(plan.conflicts());
-        if !plan.unchanged() {
-            apply(state, p, &package, plan.auto()).await?;
-        }
-        local = summary(state, p.space, &p.origin).await?;
+        local = integrate(state, p, package, &mut conflicts).await?;
     }
     let push: Vec<_> = local
         .heads
@@ -199,8 +209,28 @@ async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
         if result.space != p.remote_space {
             return Err(invalid());
         }
-        remote = result;
         conflicts.extend(blocked);
+        // A reverted edit can leave extra history on the receiver. Its
+        // commit then joins both histories under a new tip. Fetch that tip
+        // once through the normal comparator before acknowledging anything.
+        let merged: Vec<_> = push
+            .iter()
+            .copied()
+            .filter(|id| {
+                !conflicts.contains(id)
+                    && result.heads.get(id).is_some_and(|head| {
+                        local.heads.get(id) != Some(head) && remote.heads.get(id) != Some(head)
+                    })
+            })
+            .collect();
+        remote = result;
+        if !merged.is_empty() {
+            let package = client.pull(state, p, &remote, &merged).await?;
+            if summary(state, p.space, &p.origin).await? != local {
+                return Err(changed());
+            }
+            local = integrate(state, p, package, &mut conflicts).await?;
+        }
     }
 
     // A concurrent save, a newer remote response, or a stale offer may have
@@ -209,7 +239,9 @@ async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
     if fresh != local || local.words != remote.words {
         return Err(changed());
     }
-    let mut heads = previous.heads.clone();
+    // A previous acknowledgement may have reached only one peer. Send
+    // only tips we can prove match now, never stale tips for conflicts or moves.
+    let mut heads = BTreeMap::new();
     for (&id, head) in &local.heads {
         if remote.heads.get(&id) == Some(head) {
             heads.insert(id, head.clone());
@@ -250,11 +282,16 @@ async fn exchange(state: &AppState, p: &Pair) -> Result<()> {
     record(state, p.id, receipt).await
 }
 
-pub(super) async fn record(state: &AppState, id: Uuid, receipt: Receipt) -> Result<()> {
+pub(super) async fn record(state: &AppState, id: Uuid, mut receipt: Receipt) -> Result<()> {
     let mut pairs = state.sync.pairs.lock().await;
     let pair = pairs.get_mut(&id).ok_or_else(revoked)?;
     pair.ready()?;
     let old = pair.clone();
+    // Remember previously shared documents locally, even when both copies
+    // have since left this Space. A one-sided return is still a move.
+    for (&id, head) in &old.receipt.heads {
+        receipt.heads.entry(id).or_insert_with(|| head.clone());
+    }
     let persist = pair.receipt != receipt || pair.activating;
     pair.receipt = receipt;
     pair.activating = false;

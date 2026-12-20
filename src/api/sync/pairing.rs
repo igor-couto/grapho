@@ -106,7 +106,7 @@ async fn preview(state: &AppState, cmd: Command, origin: String) -> Result<Value
         return Err(invalid());
     }
     let local = summary(state, space, &origin).await?;
-    if remote.space != space && !remote.heads.is_empty() {
+    if remote.space != space && !remote.is_empty() {
         state
             .store
             .check_adoption(space, remote.space)
@@ -207,7 +207,7 @@ async fn confirm(state: &AppState, id: Uuid, cmd: Command, resolve: bool) -> Res
         let _guard = state.sync.commit.lock().await;
         unpaired(state, p.space).await?;
         if p.space != p.remote_space {
-            if slot.remote.heads.is_empty() {
+            if slot.remote.is_empty() {
                 p.remote_space = p.space;
             } else {
                 state

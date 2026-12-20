@@ -310,3 +310,323 @@ async fn restart_preserves_a_missing_body_and_checks_referenced_assets_before_ex
     );
     assert!(store.scan_connected(space).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn an_editor_left_open_cannot_overwrite_an_offline_drawing_before_the_first_scan() {
+    check_drawing_before_scan(false).await;
+    check_drawing_before_scan(true).await;
+}
+
+async fn check_drawing_before_scan(block_index: bool) {
+    let (root, store, space) = Library::create().await;
+    let id = Uuid::new_v4();
+    let scene = |background| {
+        serde_json::from_value(json!({"version":19,"elements":[],"background":background})).unwrap()
+    };
+    let (_, stale) = store
+        .save_drawing(id, "Plan", scene("grid"), Some(Some(space)), None)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(store);
+
+    let file = root.project().join("Plan.drawing.json");
+    let changed = json!({"version":19,"elements":[],"background":"ruled"}).to_string();
+    fs::write(&file, &changed).await.unwrap();
+    let blocked = root.0.join("library/.metadata.json.tmp");
+    if block_index {
+        fs::create_dir(&blocked).await.unwrap();
+    }
+    let store = root.load().await;
+    if block_index {
+        fs::remove_dir(blocked).await.unwrap();
+    }
+    store.set_connected_spaces([space]).await;
+    // The worker can be paused or still waiting for its first exchange.
+    let save = store
+        .save_drawing(id, "Plan", scene("dots"), None, Some(&stale))
+        .await;
+    assert!(matches!(save, Err(StoreError::FileChanged)), "{save:?}");
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), changed);
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    assert_eq!(store.get(id).await.unwrap().source(), changed);
+}
+
+#[tokio::test]
+async fn an_unversioned_drawing_still_rejects_a_stale_tab_after_restart() {
+    let (root, store, space) = Library::create().await;
+    drop(store);
+    let id = Uuid::new_v4();
+    let path = root.0.join("library").join(INDEX_FILE);
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+    index["documents"][id.to_string()] = json!({
+        "title":"Plan", "filename":"Plan.drawing.json", "space_id":space,
+        "created_at":1, "updated_at":2, "drawing":true
+    });
+    fs::write(&path, serde_json::to_vec(&index).unwrap())
+        .await
+        .unwrap();
+    let file = root.project().join("Plan.drawing.json");
+    let scene = |background| json!({"version":19,"elements":[],"background":background});
+    fs::write(&file, scene("grid").to_string()).await.unwrap();
+    let store = root.load().await;
+    let original = store.get(id).await.unwrap();
+    assert!(original.timeline.is_none());
+    let stale = original.file_revision().unwrap();
+    drop(store);
+    let changed = scene("ruled").to_string();
+    fs::write(&file, &changed).await.unwrap();
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    let save = store
+        .save_drawing(
+            id,
+            "Plan",
+            serde_json::from_value(scene("dots")).unwrap(),
+            None,
+            Some(&stale),
+        )
+        .await;
+    assert!(matches!(save, Err(StoreError::FileChanged)), "{save:?}");
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), changed);
+    let current = store.get(id).await.unwrap().file_revision().unwrap();
+    store
+        .save_drawing(
+            id,
+            "Plan",
+            serde_json::from_value(scene("dots")).unwrap(),
+            None,
+            Some(&current),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.get(id).await.unwrap().timeline.is_some());
+}
+
+#[tokio::test]
+async fn recovering_an_unversioned_missing_file_never_records_a_blank_placeholder() {
+    let (root, store, space) = Library::create().await;
+    let neighbor = store.create_in_space(Some(space)).await.unwrap();
+    drop(store);
+    // Simulate an index written before version history, with one file
+    // temporarily absent at startup but another body keeping the Space online.
+    let id = Uuid::new_v4();
+    let path = root.0.join("library").join(INDEX_FILE);
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+    index["documents"][id.to_string()] = json!({
+        "title":"Notes", "filename":"Notes.md", "space_id":space,
+        "created_at":1, "updated_at":2
+    });
+    fs::write(&path, serde_json::to_vec(&index).unwrap())
+        .await
+        .unwrap();
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    assert!(store.scan_connected(space).await.is_err());
+    assert!(store.get(neighbor.id).await.is_some());
+    fs::write(root.project().join("Notes.md"), "Recovered")
+        .await
+        .unwrap();
+    store.scan_connected(space).await.unwrap();
+    store
+        .sync_summary(space, "https://example.test")
+        .await
+        .unwrap();
+    let listing = serde_json::to_value(store.versions(id).await.unwrap().unwrap()).unwrap();
+    assert_eq!(listing["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["entries"][0]["reason"], "Baseline");
+    assert_eq!(store.get(id).await.unwrap().source(), "Recovered");
+}
+
+async fn notes_with_picture() -> (Library, Store, Uuid, Uuid, PathBuf) {
+    let (root, store, space) = Library::create().await;
+    let id = Uuid::new_v4();
+    store
+        .save_draft_in_space(
+            id,
+            Some("Notes".into()),
+            Some(r#"<p>Before</p><img src="data:image/png;base64,AA==">"#.into()),
+            None,
+            Some(space),
+        )
+        .await
+        .unwrap();
+    store.set_connected_spaces([space]).await;
+    let asset = root.project().join(
+        store.state.read().await.index.documents[&id]
+            .images
+            .keys()
+            .next()
+            .unwrap(),
+    );
+    store.scan_connected(space).await.unwrap();
+    (root, store, space, id, asset)
+}
+
+async fn assert_picture_in_history(store: &Store, space: Uuid, id: Uuid, hash: &str) {
+    let delta = store
+        .sync_delta(space, "https://example.test", &[id])
+        .await
+        .unwrap();
+    assert_eq!(fs::read(delta.object(hash).unwrap()).await.unwrap(), [0]);
+    assert_eq!(store.get(id).await.unwrap().source(), "No picture");
+}
+
+#[tokio::test]
+async fn externally_removed_image_references_stop_requiring_the_old_live_asset() {
+    let (root, store, space, id, asset) = notes_with_picture().await;
+    let hash = history::portable::hash_file(&asset).await.unwrap();
+    let before = store
+        .sync_summary(space, "https://example.test")
+        .await
+        .unwrap();
+    fs::write(root.project().join("Notes.md"), "No picture")
+        .await
+        .unwrap();
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    let after = store
+        .sync_summary(space, "https://example.test")
+        .await
+        .unwrap();
+    assert_ne!(before.heads, after.heads);
+    // The old image survives in history. Removing the loose file must not
+    // block future exchanges once the reference has already gone away.
+    fs::remove_file(&asset).await.unwrap();
+    assert!(store.scan_connected(space).await.unwrap().is_empty());
+    assert_picture_in_history(&store, space, id, &hash).await;
+    assert!(!asset.exists());
+}
+
+#[tokio::test]
+async fn removing_an_image_and_its_reference_requires_an_intact_historical_copy() {
+    let (root, store, space, id, asset) = notes_with_picture().await;
+    let hash = history::portable::hash_file(&asset).await.unwrap();
+    let archived = root
+        .0
+        .join("library/.grapho/history")
+        .join(id.to_string())
+        .join(&hash);
+    let index = root.0.join("library").join(INDEX_FILE);
+    let before = fs::read(&index).await.unwrap();
+    fs::write(root.project().join("Notes.md"), "No picture")
+        .await
+        .unwrap();
+    fs::remove_file(&asset).await.unwrap();
+    fs::write(&archived, [1]).await.unwrap();
+    assert!(store.scan_connected(space).await.is_err());
+    assert_eq!(fs::read(&index).await.unwrap(), before);
+    fs::write(archived, [0]).await.unwrap();
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    drop(store);
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    assert!(store.scan_connected(space).await.unwrap().is_empty());
+    assert_picture_in_history(&store, space, id, &hash).await;
+}
+
+#[tokio::test]
+async fn reconnecting_after_an_offline_image_removal_preserves_the_original_version() {
+    let (root, store, space, id, asset) = notes_with_picture().await;
+    let hash = history::portable::hash_file(&asset).await.unwrap();
+    drop(store);
+    let detached = root.0.join("detached");
+    fs::rename(root.project(), &detached).await.unwrap();
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    fs::remove_file(detached.join(asset.file_name().unwrap()))
+        .await
+        .unwrap();
+    fs::write(detached.join("Notes.md"), "No picture")
+        .await
+        .unwrap();
+    fs::rename(detached, root.project()).await.unwrap();
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    assert_picture_in_history(&store, space, id, &hash).await;
+}
+
+#[tokio::test]
+async fn unversioned_images_need_the_original_bytes_before_losing_their_reference() {
+    let (root, store, space, id, asset) = notes_with_picture().await;
+    let hash = history::portable::hash_file(&asset).await.unwrap();
+    drop(store);
+    let path = root.0.join("library").join(INDEX_FILE);
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+    index["documents"][id.to_string()]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeline");
+    let baseline = serde_json::to_vec(&index).unwrap();
+    fs::write(&path, &baseline).await.unwrap();
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    fs::write(root.project().join("Notes.md"), "No picture")
+        .await
+        .unwrap();
+    fs::remove_file(&asset).await.unwrap();
+    assert!(store.scan_connected(space).await.is_err());
+    fs::write(&asset, [1]).await.unwrap();
+    assert!(matches!(
+        store.scan_connected(space).await,
+        Err(StoreError::FileChanged)
+    ));
+    assert_eq!(fs::read(&path).await.unwrap(), baseline);
+    fs::write(&asset, [0]).await.unwrap();
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    assert_picture_in_history(&store, space, id, &hash).await;
+    assert_eq!(fs::read(asset).await.unwrap(), [0]);
+}
+
+#[tokio::test]
+async fn a_missing_deleted_duplicate_blocks_discovery_without_touching_its_namesake() {
+    let (root, store, space) = Library::create().await;
+    let original = Uuid::new_v4();
+    let duplicate = Uuid::new_v4();
+    for (id, body) in [(original, "Keep"), (duplicate, "Discard")] {
+        store
+            .save_draft_in_space(
+                id,
+                Some("Plot".into()),
+                Some(format!("<p>{body}</p>")),
+                None,
+                Some(space),
+            )
+            .await
+            .unwrap();
+    }
+    store.delete(duplicate).await.unwrap();
+    store.set_space_watch(space, true).await.unwrap();
+    drop(store);
+    let plot = root.project().join("Plot.md");
+    let deleted = root.project().join("Plot (2).md");
+    let renamed = root.project().join("Unknown.md");
+    let bytes = fs::read(&plot).await.unwrap();
+    fs::rename(&deleted, &renamed).await.unwrap();
+    let store = root.load().await;
+    store.set_connected_spaces([space]).await;
+    assert!(store
+        .scan_connected(space)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Plot (2).md"));
+    assert!(store.refresh_watched_spaces().await.is_empty());
+    assert!(!deleted.exists());
+    assert_eq!(fs::read(&plot).await.unwrap(), bytes);
+    fs::rename(renamed, deleted).await.unwrap();
+    store.scan_connected(space).await.unwrap();
+    let summary = store
+        .sync_summary(space, "https://example.test")
+        .await
+        .unwrap();
+    assert_eq!(
+        summary.heads.keys().copied().collect::<HashSet<_>>(),
+        HashSet::from([original, duplicate])
+    );
+    assert_eq!(store.list().await[0].id, original);
+    assert_eq!(store.list_deleted().await[0].id, duplicate);
+    assert_eq!(fs::read(plot).await.unwrap(), bytes);
+}

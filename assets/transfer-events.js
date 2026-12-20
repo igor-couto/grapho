@@ -3,9 +3,18 @@
 let channel, stream, onTransfer, onStatus;
 let enabled = false;
 let checkOnConnect = false;
+let lastChange;
 
 function receive(data) {
   if (typeof data.active === "boolean") setActive(data.active);
+  if (enabled && data.change != null) {
+    // A commit can fall between the initial document or library read and
+    // opening the stream, including when another tab takes over the lock.
+    if (!data.changed?.length && lastChange != null && lastChange !== data.change) {
+      data = { ...data, refresh: true, missed: true };
+    }
+    lastChange = data.change;
+  }
   // The initial exchange can commit before Storage gets its confirmation.
   // Existing tabs recheck once the subscription covers subsequent commits.
   if (data.starting) checkOnConnect = true;
@@ -61,6 +70,7 @@ function unsubscribe() {
   stream?.abort();
   stream = null;
   checkOnConnect = false;
+  lastChange = null;
 }
 
 function setActive(active) {
@@ -104,13 +114,20 @@ export function watchTransfers({ documentId, busy, scope, revision, conflict, re
     if (data.refresh && !data.changed?.includes(id)) {
       // The server missed events during a reconnect. Check the revision
       // without downloading the live drawing or replacing a draft.
-      if (!revision()) return;
+      const observed = revision();
+      if (!observed) {
+        // The stream can beat decoding the first document or loading its fonts.
+        if (data.missed && !busy()) refresh();
+        return;
+      }
       try {
         const response = await fetch("/api/documents/" + encodeURIComponent(id) + "/history");
-        if (response.status !== 404 && (!response.ok || (await response.json()).revision === revision())) return;
+        if (response.status !== 404 && (!response.ok || (await response.json()).revision === observed)) return;
       } catch {
         return;
       }
+      // A newer save or an editor switch can overtake this lookup.
+      if (documentId() !== id || revision() !== observed) return;
     } else if (!data.changed.includes(id)) return;
     if (busy()) conflict();
     else refresh();
@@ -118,7 +135,10 @@ export function watchTransfers({ documentId, busy, scope, revision, conflict, re
   // Inspect the normal listing/open/save response. An unpaired installation
   // makes no request to a sync endpoint, even during startup.
   return response => {
-    if (response.headers.get("X-Grapho-Sync") === "1") setActive(true);
+    if (!enabled && response.headers.get("X-Grapho-Sync") === "1") {
+      lastChange = response.headers.get("X-Grapho-Sync-Change");
+      setActive(true);
+    }
   };
 }
 

@@ -232,8 +232,9 @@ It contains the server identity and pairing secrets.
    private. It grants access to preview the Space. Wait for **Saved** before
    previewing. Sync can checkpoint saved edits.
 3. Check both server and Space IDs and review the differences. Populated
-   copies must share a Space ID. An empty destination on either side adopts
-   the source ID and keeps its local folder. Choose **Confirm pairing**.
+   copies must share a Space ID. A Space with only custom spelling words
+   still counts as populated. An empty destination on either side adopts the
+   source ID and keeps its local folder. Choose **Confirm pairing**.
    On the Pi, close the code dialog and use **Check pairing** if still pending.
 
 Storage shows pending changes, retries and the last success. The PC checks

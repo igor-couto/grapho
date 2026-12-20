@@ -42,6 +42,8 @@ pub(super) struct Batch {
     folder: Option<PathBuf>,
     #[serde(default)]
     marked: bool,
+    #[serde(default)]
+    staged: bool,
     files: Vec<Change>,
 }
 
@@ -50,9 +52,16 @@ impl Batch {
         Self {
             id: Uuid::new_v4(),
             marked: folder.is_some(),
+            staged: true,
             folder,
             files: Vec::new(),
         }
+    }
+
+    // Before publication every destination has its own .new file. The
+    // marker separates a crash during staging from a successful rename.
+    fn ready(&self, root: &Path) -> PathBuf {
+        root.join(".grapho").join(format!("{}.ready", self.id))
     }
 
     // A disconnected mount can leave an empty directory at the same path.
@@ -164,13 +173,20 @@ impl Batch {
         index: &LibraryIndex,
     ) -> io::Result<()> {
         for (i, change) in self.files.iter().enumerate() {
-            let (path, temp, undo) = self.paths(root, i)?;
-            let Some(key) = &change.new else { continue };
+            if change.new.is_none() {
+                continue;
+            }
+            let (_, temp, _) = self.paths(root, i)?;
             let mut input = fs::File::open(scratch.0.join(i.to_string())).await?;
             let mut file = fs::File::create_new(&temp).await?;
             tokio::io::copy(&mut input, &mut file).await?;
             file.sync_all().await?;
             drop(file);
+        }
+        write_new_data_file(&self.ready(root), b"").await?;
+        for (i, change) in self.files.iter().enumerate() {
+            let (path, temp, undo) = self.paths(root, i)?;
+            let Some(key) = &change.new else { continue };
             if hash_file(&temp).await? != *key {
                 return Err(invalid());
             }
@@ -238,23 +254,46 @@ impl Batch {
         Ok(())
     }
 
+    async fn rollback(&self, root: &Path) -> io::Result<()> {
+        for (i, change) in self.files.iter().enumerate().rev() {
+            if change.new.is_none() {
+                continue;
+            }
+            let (path, temp, undo) = self.paths(root, i)?;
+            if inspect(&path).await? != change.new {
+                continue;
+            }
+            // A concurrent creator can win even with byte-identical data.
+            // A successful replacement consumes the temporary name.
+            if change.old.is_some() {
+                if fs::try_exists(&temp).await? {
+                    continue;
+                }
+                if inspect(&undo).await? != change.old {
+                    return Err(bad("Cannot recover the Space. Keep the transaction files and restore the backup."));
+                }
+                fs::rename(&undo, path).await?;
+            } else if published_new(&temp, &path).await? {
+                fs::remove_file(path).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn finish(&self, root: &Path, committed: bool) -> io::Result<()> {
         self.check_folder(root, committed).await?;
+        if !committed && (!self.staged || fs::try_exists(self.ready(root)).await?) {
+            self.rollback(root).await?;
+        }
+        // A restart during cleanup must never re-interpret a discarded
+        // staging file as a successful publish.
+        if self.staged {
+            remove_if_present(&self.ready(root)).await?;
+        }
         for (i, change) in self.files.iter().enumerate().rev() {
             let (path, temp, undo) = self.paths(root, i)?;
-            if committed && change.new.is_none() {
-                if inspect(&path).await? == change.old {
-                    fs::remove_file(path).await?;
-                }
-            } else if !committed && change.new.is_some() && inspect(&path).await? == change.new {
-                if change.old.is_some() {
-                    if inspect(&undo).await? != change.old {
-                        return Err(bad("Cannot recover the Space. Keep the transaction files and restore the backup."));
-                    }
-                    fs::rename(&undo, path).await?;
-                } else {
-                    fs::remove_file(path).await?;
-                }
+            if committed && change.new.is_none() && inspect(&path).await? == change.old {
+                fs::remove_file(path).await?;
             }
             remove_if_present(&temp).await?;
             remove_if_present(&undo).await?;
@@ -278,6 +317,24 @@ impl Batch {
 #[cfg(not(windows))]
 async fn publish_new(temp: &Path, path: &Path) -> io::Result<()> {
     fs::hard_link(temp, path).await
+}
+
+// On Unix the temporary name stays linked until cleanup. Require both
+// names to identify the same file, including for a pre-staging journal.
+#[cfg(unix)]
+async fn published_new(temp: &Path, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let a = match fs::symlink_metadata(temp).await {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    let b = fs::symlink_metadata(path).await?;
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+#[cfg(not(unix))]
+async fn published_new(temp: &Path, _path: &Path) -> io::Result<bool> {
+    Ok(!fs::try_exists(temp).await?)
 }
 
 // Some Windows project folders allow regular files but forbid hard links.
@@ -327,6 +384,70 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_crash_before_publication_or_during_cleanup_never_claims_a_new_file() {
+        let root = Scratch::new().await.unwrap();
+        let scratch = Scratch::new().await.unwrap();
+        fs::create_dir(root.0.join(".grapho")).await.unwrap();
+        let mut batch = Batch::new(None);
+        for name in ["Partial.md", "External.md"] {
+            batch.stage(&scratch, name.into(), None, b"").await.unwrap();
+        }
+        batch.journal(&root.0).await.unwrap();
+        let (_, temp, _) = batch.paths(&root.0, 0).unwrap();
+        fs::write(&temp, b"partial").await.unwrap();
+        fs::write(root.0.join("External.md"), b"").await.unwrap();
+        for _ in 0..2 {
+            recover(&root.0).await.unwrap();
+            assert!(!temp.exists() && !root.0.join(JOURNAL).exists());
+            assert!(!root.0.join("Partial.md").exists());
+            assert_eq!(fs::read(root.0.join("External.md")).await.unwrap(), b"");
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_preserves_an_identical_file_created_during_publication() {
+        for replacement in [false, true] {
+            let root = Scratch::new().await.unwrap();
+            let scratch = Scratch::new().await.unwrap();
+            fs::create_dir(root.0.join(".grapho")).await.unwrap();
+            let mut batch = Batch::new(None);
+            batch
+                .stage(&scratch, "First.md".into(), None, b"first")
+                .await
+                .unwrap();
+            let old = replacement.then(|| digest(b"old"));
+            batch
+                .stage(&scratch, "Race.md".into(), old, b"same")
+                .await
+                .unwrap();
+            batch
+                .stage(&scratch, "Later.md".into(), None, b"later")
+                .await
+                .unwrap();
+            let index = LibraryIndex::default();
+            fs::write(root.0.join(INDEX_FILE), index_bytes(&index).unwrap())
+                .await
+                .unwrap();
+            if replacement {
+                fs::write(root.0.join("Race.md"), b"old").await.unwrap();
+            }
+            batch.journal(&root.0).await.unwrap();
+            // After the initial check a different writer claims the name,
+            // for example by creating the same empty Markdown document.
+            fs::write(root.0.join("Race.md"), b"same").await.unwrap();
+            fs::write(root.0.join("Later.md"), b"later").await.unwrap();
+            assert!(batch.publish(&root.0, &scratch, &index).await.is_err());
+            assert!(root.0.join("First.md").exists());
+            recover(&root.0).await.unwrap();
+            assert!(!root.0.join("First.md").exists());
+            assert_eq!(fs::read(root.0.join("Race.md")).await.unwrap(), b"same");
+            assert_eq!(fs::read(root.0.join("Later.md")).await.unwrap(), b"later");
+            assert!(!root.0.join(JOURNAL).exists());
+            assert!(!batch.ready(&root.0).exists());
+        }
+    }
+
+    #[tokio::test]
     async fn recovery_waits_for_the_original_mount_and_preserves_later_edits() {
         for committed in [false, true] {
             let root = Scratch::new().await.unwrap();
@@ -341,7 +462,9 @@ mod tests {
                     .stage(&scratch, name.into(), None, b"added")
                     .await
                     .unwrap();
-                fs::write(live.join(name), b"added").await.unwrap();
+                let (path, temp, _) = batch.paths(&root.0, batch.files.len() - 1).unwrap();
+                fs::write(&temp, b"added").await.unwrap();
+                publish_new(&temp, &path).await.unwrap();
             }
             if committed {
                 for name in ["Old.md", "Keep.md"] {
@@ -361,6 +484,7 @@ mod tests {
                 .await
                 .unwrap();
             batch.journal(&root.0).await.unwrap();
+            fs::write(batch.ready(&root.0), b"").await.unwrap();
             fs::rename(&live, &detached).await.unwrap();
             assert!(recover(&root.0).await.is_err());
             assert!(root.0.join(JOURNAL).exists() && !live.exists());
@@ -389,6 +513,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 folder: Some(live.0.clone()),
                 marked: false,
+                staged: false,
                 files: vec![
                     Change {
                         name: "Old.md".into(),
@@ -421,7 +546,9 @@ mod tests {
             let (body, _, undo) = batch.paths(&root.0, 0).unwrap();
             fs::write(&body, b"after").await.unwrap();
             fs::write(&undo, b"before").await.unwrap();
-            fs::write(live.0.join("New.md"), b"added").await.unwrap();
+            let (path, temp, _) = batch.paths(&root.0, 1).unwrap();
+            fs::write(&temp, b"added").await.unwrap();
+            publish_new(&temp, &path).await.unwrap();
             fs::write(live.0.join("Moved.md"), b"obsolete")
                 .await
                 .unwrap();

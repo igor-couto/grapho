@@ -96,6 +96,7 @@ impl Incoming<'_> {
             .map(|r| (r.parent, r.id))
             .collect();
         let mut aliases = timeline.aliases(self.item);
+        let mut coalesced = HashSet::new();
         let from = &self.package.scratch.0;
         let mut installed = HashSet::new();
         let mut last = None;
@@ -139,6 +140,7 @@ impl Incoming<'_> {
                 }
                 if projected.snapshot == rev.snapshot {
                     aliases.insert(rev.id, same);
+                    coalesced.insert(same);
                     last = Some(Snapshot::read(dir, &old.snapshot).await?);
                     continue;
                 }
@@ -156,6 +158,23 @@ impl Incoming<'_> {
             if let Some(id) = aliases.get(&point.revision) {
                 point.revision = *id;
             }
+            coalesced.remove(&point.revision);
+        }
+        // A delete and restore between exchanges can produce identical
+        // intermediate checkpoints with distinct local UUIDs. Give each
+        // unmapped sibling a shared point before publishing the merged head.
+        // Otherwise a later rename or pin makes it look like a new version.
+        if !coalesced.is_empty() {
+            chain.extend(
+                timeline
+                    .entries
+                    .iter()
+                    .filter(|r| coalesced.contains(&r.id))
+                    .map(|r| Point {
+                        id: Uuid::new_v4(),
+                        revision: r.id,
+                    }),
+            );
         }
         // A resolution can arrive with both branches already linearized on
         // the other server. Reuse that ordering when it includes every local
@@ -178,7 +197,11 @@ impl Incoming<'_> {
                 parent = Some(entry.id);
             }
         }
-        Ok((last.ok_or_else(invalid)?, chain, extra))
+        Ok((
+            last.ok_or_else(invalid)?,
+            chain,
+            extra || !coalesced.is_empty(),
+        ))
     }
 
     async fn stage(

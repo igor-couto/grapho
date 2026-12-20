@@ -1192,6 +1192,8 @@ node test/app-check.mjs    # real server: sanitizer, save, mouse, reload
 node test/app-check.mjs --history  # protected synthetic library, all editors and themes
 node test/app-check.mjs --portable # two synthetic servers, browser round trip and conflicts
 node test/app-check.mjs --sync # archive round trip, pairing, phone edits and conflict review
+node test/sync-spaces.mjs # 45-document project, dictionary-only pairing, two pairs and folder recovery
+node test/sync-divergence.mjs # offline branches, all conflict choices, restore and history convergence
 node test/sync-network.mjs # two protected servers, failure injection, bytes and save latency
 node test/sync-docker.mjs  # build, pair, replace both containers and sync an offline edit
 cargo test --release repeated_image_edits -- --nocapture  # local save cost and disk growth

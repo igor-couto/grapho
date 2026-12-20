@@ -251,6 +251,14 @@ impl Document {
         let generation = self.timeline.unwrap_or(self.id);
         Some(match self.markdown_file {
             Some(file) => format!("{generation}-{}", file.revision()),
+            // Until the first checkpoint a drawing has no generation to
+            // rotate when its scene changes between server starts.
+            None if self.timeline.is_none() && self.drawing.is_some() => {
+                format!(
+                    "local-{generation}-{}",
+                    history::digest(self.source().as_bytes())
+                )
+            }
             None => format!("local-{generation}"),
         })
     }
@@ -1738,6 +1746,17 @@ impl State {
     ) -> Result<Document, StoreError> {
         self.require_available_space(document.space_id)?;
         let id = document.id;
+        if document.drawing.is_some() && self.connected.recheck.contains(&id) {
+            // Startup read this scene, but could not publish its revision.
+            // Reconcile it before accepting a write based on the old token.
+            let current = self
+                .documents
+                .get(&id)
+                .ok_or(StoreError::FileChanged)?
+                .clone();
+            self.observe(current).await?;
+            return Err(StoreError::FileChanged);
+        }
         let folder = self.folder_for(document.space_id).to_path_buf();
         let track_markdown = document.drawing.is_none() && folder != self.directory;
         let old_file = self

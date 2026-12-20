@@ -599,6 +599,22 @@ fn link(input: &str) -> Option<(&str, &str, &str)> {
     Some((&after[..close], &url[..end], &url[end + 1..]))
 }
 
+// Consume an opening run of backticks and, if present, its matching close.
+// Both rendering and portable link translation need the same byte boundary.
+pub(crate) fn code_span(text: &str) -> (usize, Option<&str>) {
+    debug_assert!(text.starts_with('`'));
+    let count = text.bytes().take_while(|&byte| byte == b'`').count();
+    let (marker, after) = text.split_at(count);
+    if let Some((end, _)) = after
+        .match_indices(marker)
+        .find(|&(at, _)| !after[..at].ends_with('`') && !after[at + count..].starts_with('`'))
+    {
+        (2 * count + end, Some(&after[..end]))
+    } else {
+        (count, None)
+    }
+}
+
 fn inline_html(mut text: &str, depth: usize, out: &mut String) {
     if depth == 16 {
         out.push_str(&encode_text(text));
@@ -622,14 +638,8 @@ fn inline_html(mut text: &str, depth: usize, out: &mut String) {
         }
 
         if first == '\x60' {
-            let count = text.bytes().take_while(|&byte| byte == b'\x60').count();
-            let marker = &text[..count];
-            let after = &text[count..];
-            if let Some(end) = after.match_indices(marker).find_map(|(at, _)| {
-                (!after[..at].ends_with('\x60') && !after[at + count..].starts_with('\x60'))
-                    .then_some(at)
-            }) {
-                let code = &after[..end];
+            let (len, code) = code_span(text);
+            if let Some(code) = code {
                 let code = code
                     .strip_prefix(' ')
                     .and_then(|s| s.strip_suffix(' '))
@@ -638,11 +648,10 @@ fn inline_html(mut text: &str, depth: usize, out: &mut String) {
                 out.push_str("<code>");
                 out.push_str(&encode_text(code));
                 out.push_str("</code>");
-                text = &after[end + count..];
-                continue;
+            } else {
+                out.push_str(&text[..len]);
             }
-            out.push_str(marker);
-            text = after;
+            text = &text[len..];
             continue;
         }
 
@@ -992,6 +1001,20 @@ mod tests {
 
     fn decode_text(markdown: &str) -> String {
         decode(markdown, &BTreeMap::new(), &ImageAttributes::new())
+    }
+
+    #[test]
+    fn inline_code_requires_a_matching_backtick_run() {
+        let span = "``x ` y ``` z``";
+        assert_eq!(
+            code_span(&format!("{span} rest")),
+            (span.len(), Some("x ` y ``` z"))
+        );
+        assert_eq!(code_span("``x ` y ``` z"), (2, None));
+        assert_eq!(
+            decode_text(&format!("Before {span} after `")),
+            "<p>Before <code>x ` y ``` z</code> after `</p>"
+        );
     }
 
     #[test]

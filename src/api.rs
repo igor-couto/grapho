@@ -447,11 +447,21 @@ async fn asset(Path(path): Path<String>) -> Response {
 /// Pages redirect to the login screen so a bookmark still works after signing in;
 /// API calls get a 401 the browser UI can act on.
 async fn require_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let change = request
+        .uri()
+        .path()
+        .starts_with("/api/documents")
+        .then(|| state.sync.change());
     let mut response = authorize(&state, request, next).await;
     if state.sync.active() && response.status().is_success() {
         response
             .headers_mut()
             .insert("x-grapho-sync", HeaderValue::from_static("1"));
+        if let Some(change) = change {
+            response
+                .headers_mut()
+                .insert("x-grapho-sync-change", HeaderValue::from(change));
+        }
     }
     response
 }
@@ -2423,12 +2433,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_event_stream_ends_on_graceful_shutdown() {
+    async fn sync_event_stream_matches_paired_listing_and_ends_on_graceful_shutdown() {
         use futures_util::StreamExt;
         use serde_json::json;
         let directory = std::env::temp_dir().join(format!("grapho-sync-events-{}", Uuid::new_v4()));
         let (app, _, _, shutdown) = build_test_app(&directory, None, Drive::new()).await;
         let events = || app.clone().oneshot(get("/api/sync/events"));
+        let listing = || app.clone().oneshot(get("/api/documents"));
+        let unpaired = listing().await.unwrap();
+        assert_eq!(unpaired.status(), StatusCode::OK);
+        assert!(!unpaired.headers().contains_key("x-grapho-sync"));
+        assert!(!unpaired.headers().contains_key("x-grapho-sync-change"));
         assert_eq!(events().await.unwrap().status(), StatusCode::NO_CONTENT);
         let create = post_json("/api/storage/spaces", json!({"name":"Project"}));
         let storage = json_body(app.clone().oneshot(create).await.unwrap()).await;
@@ -2472,8 +2487,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(activation.status(), StatusCode::OK);
+        let paired = listing().await.unwrap();
+        assert_eq!(paired.headers()["x-grapho-sync"], "1");
+        let change = paired.headers()["x-grapho-sync-change"].to_str().unwrap();
         let mut stream = events().await.unwrap().into_body().into_data_stream();
-        assert!(stream.next().await.unwrap().is_ok());
+        let first = stream.next().await.unwrap().unwrap();
+        let data = std::str::from_utf8(&first)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("data:"))
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(status["change"], change);
+        assert_eq!(status["refresh"], false);
         shutdown.send_replace(true);
         assert!(tokio::time::timeout(Duration::from_secs(2), stream.next())
             .await

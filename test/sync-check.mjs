@@ -2,7 +2,7 @@
 // so both instances already own the same exchange points and document IDs.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -93,21 +93,33 @@ export async function checkSync({
     assert.equal((await fetch(pi + url, { method })).status, 401, url);
   }
   await cdp.send("Network.enable", { maxPostDataSize:0 });
-  await open(pi, 390, "light");
-  await select("#syncMode", "invite");
-  await press("syncSubmit");
-  await wait("syncInvite.value && !syncCancel.disabled");
-  const invitation = await js("syncInvite.value");
-  const piIdentity = await js("syncIdentities.querySelector('p:last-child').textContent");
-  await checkDialog();
+  const invite = async () => {
+    await open(pi, 390, "light");
+    await select("#syncMode", "invite");
+    await press("syncSubmit");
+    await wait("syncInvite.value && !syncCancel.disabled");
+    await checkDialog();
+    return js("syncInvite.value");
+  };
+  const revoked = await invite();
+  await press("syncRevoke");
+  await wait("syncInvitation.hidden && !syncInvite.value && !syncCancel.disabled && syncNotice.textContent.includes('revoked')");
   await press("syncCancel");
-  await wait("!!document.querySelector('#syncConnections [data-action=check]')");
+  await wait("!syncDialog.open && !syncConnections.children.length");
+  await request(pc, "/api/sync/preview", "POST", { space, endpoint:pi, code:revoked }, 409);
+  for (const host of [pc, pi]) assert.deepEqual(await request(host, "/api/sync"), []);
+
+  const invitation = await invite();
+  const piIdentity = await js("syncIdentities.querySelector('p:last-child').textContent");
+  await press("syncCancel");
+  await wait("!syncInvite.value && document.querySelector('#syncConnections [data-action=check]')");
   await activate(action("check"));
   await open(pc, 1280, "dark");
   await select("#syncEndpoint", pi);
   await select("#syncCode", invitation);
   await press("syncSubmit");
   await wait("!syncReview.hidden && syncReview.textContent && !syncSubmit.disabled");
+  assert.equal(await js("syncCode.value"), "");
   await checkDialog();
   const identities = await js("[...syncIdentities.querySelectorAll('p')].map(e=>e.textContent)");
   assert.deepEqual(identities.filter(text=>text.startsWith("Space ")), ["Space " + space, "Space " + space]);
@@ -138,6 +150,31 @@ export async function checkSync({
   await save(pc, removed, { content:"<p>PCmarker</p>" });
   await until("active search refreshing on Pi", () => js(`!!document.querySelector('[data-document-id="${removed}"]')`));
   await until("backup mirror on Pi", async () => (await readFile(path.join(backup, removed + ".md"), "utf8")).includes("PCmarker"));
+
+  // Hold the subscription request until a real change has committed, leaving
+  // both the initial page and the server's event queue unaware of the change.
+  const delayedStream = async (load, marker, stale) => {
+    await navigate("about:blank", "true");
+    const start = cdp.events.length;
+    const events = pi + "/api/sync/events";
+    await cdp.send("Fetch.enable", { patterns:[{urlPattern:events, requestStage:"Request"}] });
+    await load();
+    const opening = () => cdp.events.slice(start).find(e => e.method==="Fetch.requestPaused" && e.params.request.url===events);
+    await until("intercepted event stream", opening);
+    await save(pc, removed, { content:"<p>" + marker + "</p>" });
+    await until("edit before subscription", async () => await has(pi, removed, marker)
+      && !(await request(pc, "/api/sync"))[0].running);
+    assert(await js(stale));
+    await cdp.send("Fetch.continueRequest", {requestId:opening().params.requestId});
+    await cdp.send("Fetch.disable");
+  };
+  const empty = "emptyTitle.textContent.includes('Nothing matches')";
+  await delayedStream(() => navigate(pi + "/?space=" + space + "&q=GapMarker", empty), "GapMarker", empty);
+  await wait(`document.querySelector('[data-document-id="${removed}"]')`);
+  await delayedStream(() => editor(pi, removed), "BeforeStream", "document.querySelector('.doc-line').textContent.includes('GapMarker')");
+  await wait("document.querySelector('.doc-line')?.textContent.includes('BeforeStream')");
+  console.log("Search and editor caught up with changes committed before their event streams opened");
+
   await editor(pc, removed);
   await save(pi, removed, { content:"<p>PhoneMarker</p>" });
   await until("saved PC editor refreshing", () => js("document.querySelector('.doc-line')?.textContent.includes('PhoneMarker')"));
@@ -290,6 +327,36 @@ export async function checkSync({
   assert(await has(pc, independent, "ArrivedBeforeSave"));
   assert(!await has(pc, independent, "UnsavedDraft"));
 
+  // Recover the rejected text through the same download control a writer
+  // would use. The file must contain the local draft, never the incoming body.
+  const downloads = path.join(path.dirname(secondData), "draft-downloads");
+  await mkdir(downloads);
+  await cdp.send("Page.setDownloadBehavior", {behavior:"allow", downloadPath:downloads});
+  await press("downloadConflictEdits");
+  await until("downloaded draft", async () => (await readdir(downloads)).some(name => name.endsWith(".html")));
+  const [file] = await readdir(downloads);
+  const draft = await readFile(path.join(downloads, file), "utf8");
+  assert(draft.includes("UnsavedDraft") && draft.includes("Restarted") && !draft.includes("ArrivedBeforeSave"));
+
+  await cdp.leaveConflictedTab(pc + "/storage");
+  await activate(action("disconnect"));
+  await wait("syncDialog.open && document.activeElement===syncCancel");
+  await press("syncSubmit");
+  await wait("!syncDialog.open && !syncConnections.children.length && syncStatus.textContent.includes('Disconnected')");
+  for (const host of [pc, pi]) {
+    assert.deepEqual(await request(host, "/api/sync"), []);
+    assert(await has(host, independent, "ArrivedBeforeSave"));
+    assert(await has(host, extra, "RemoteQuest"));
+  }
+  // Restarting the protected server invalidated the browser's old session.
+  await viewport(pi, 390, "light");
+  await wait("!syncConnections.children.length");
+  const disconnected = cdp.events.length;
+  for (const host of [pc, pi]) await editor(host, independent);
+  assert(!cdp.events.slice(disconnected).some(e => e.method === "Network.requestWillBeSent"
+    && new URL(e.params.request.url).pathname.startsWith("/api/sync")), "Unpaired editors requested sync");
+  console.log("Revoked invitation and confirmed disconnect preserved both copies and stopped browser sync");
+
   const errors = [];
   for (const {method, params} of cdp.events.slice(startEvent)) {
     if (method === "Network.requestWillBeSent" && ["Fetch","XHR","EventSource"].includes(params.type)) {
@@ -304,5 +371,5 @@ export async function checkSync({
     }
   }
   assert.deepEqual(errors, []);
-  console.log("Stale autosave rejected, draft retained, same-origin traffic and clean browser console passed");
+  console.log("Stale autosave rejected, draft downloaded, same-origin traffic and clean browser console passed");
 }
