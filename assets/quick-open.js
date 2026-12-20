@@ -571,7 +571,9 @@
 
     var meta = document.createElement("span");
     meta.className = "quick-open-meta";
-    meta.textContent = editedLabel(documentSummary.updated_at);
+    var type = documentSummary.board ? "Board" : documentSummary.drawing ? "Drawing" : documentSummary.extension;
+    meta.textContent = (type ? type[0].toUpperCase() + type.slice(1) + " · " : "") +
+      editedLabel(documentSummary.updated_at);
 
     option.appendChild(title);
     option.appendChild(meta);

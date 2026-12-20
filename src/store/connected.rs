@@ -231,7 +231,7 @@ impl Store {
         Ok(())
     }
 
-    // Compare bytes even for same-size, same-time Markdown edits. Read
+    // Compare bytes even for same-size, same-time Markdown and extension edits. Read
     // outside the write lock and recheck before publishing a change.
     async fn inspect_body(
         &self,
@@ -299,7 +299,12 @@ async fn stamp(folder: &Path, name: &str) -> Result<FileStamp, StoreError> {
     .await
     .map_err(io::Error::from)?;
     match metadata {
-        Ok(meta) if meta.is_file() => Ok(FileStamp::read(&meta)),
+        Ok(meta) if meta.is_file() => {
+            if crate::extensions::json_suffix(name).is_some() {
+                markdown_files::check_extension_file(&meta)?;
+            }
+            Ok(FileStamp::read(&meta))
+        }
         _ => Err(io::Error::other(format!(
             "Check {name} in the Space folder. It may have been renamed or removed. Restore its original name, then rename or delete it in Grapho."
         )).into()),
@@ -359,7 +364,9 @@ impl State {
                 let name = file.file_name();
                 let name = name.to_string_lossy();
                 if !temporary(&name)
-                    && (has_suffix(&name, MARKDOWN_SUFFIX) || has_suffix(&name, DRAWING_SUFFIX))
+                    && (has_suffix(&name, MARKDOWN_SUFFIX)
+                        || has_suffix(&name, DRAWING_SUFFIX)
+                        || crate::extensions::json_suffix(&name).is_some())
                 {
                     return Err(occupied());
                 }

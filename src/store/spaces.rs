@@ -1,8 +1,8 @@
 use super::{
     copy_document_files, directory_key, document_files_for, filename_key, folder_for, has_suffix,
     index_bytes, load_document, markdown_files, normalize_title, remove_copies, valid_filename,
-    write_data_file, Document, DocumentMetadata, FilenameSet, LibraryIndex, RelocateError, State,
-    Store, StoreError, INDEX_FILE, MARKDOWN_SUFFIX,
+    write_data_file, Document, DocumentMetadata, FilenameSet, LibraryIndex, MarkdownFile,
+    RelocateError, State, Store, StoreError, INDEX_FILE, MARKDOWN_SUFFIX,
 };
 use crate::markdown;
 use serde::{Deserialize, Serialize};
@@ -127,9 +127,7 @@ impl Store {
             return Err(SpaceError::NameTaken);
         }
 
-        let source = state.folder_for(id);
-        let target = space.folder.as_deref().unwrap_or(&state.directory);
-        let target_key = folder_key(target).await?;
+        let target_key = folder_key(space.folder.as_deref().unwrap_or(&state.directory)).await?;
         if let Some(folder) = &space.folder {
             if !folder.is_absolute() {
                 return Err(SpaceError::Folder(RelocateError::NotAbsolute));
@@ -138,12 +136,32 @@ impl Store {
                 return Err(SpaceError::Folder(RelocateError::SpaceDirectory));
             }
             state
-                .check_space_folders(target, &target_key, id)
+                .check_space_folders(folder, &target_key, id)
                 .await
                 .map_err(SpaceError::Folder)?;
         }
 
-        let moving = folder_key(source).await? != target_key;
+        let moving = folder_key(state.folder_for(id)).await? != target_key;
+        if moving && id.is_some() {
+            // A dedicated folder may contain newer JSON than the in-memory
+            // copy. Reconcile it before the destination stops tracking disk
+            // edits, and never move a partially written body into the library.
+            let extensions: Vec<_> = state
+                .index
+                .documents
+                .iter()
+                .filter(|(_, meta)| meta.space_id == id && meta.extension.is_some())
+                .map(|(&id, _)| id)
+                .collect();
+            for doc_id in extensions {
+                state
+                    .refresh_markdown(doc_id)
+                    .await
+                    .map_err(SpaceError::Store)?;
+            }
+        }
+        let source = state.folder_for(id);
+        let target = space.folder.as_deref().unwrap_or(&state.directory);
         let mut created = Vec::new();
         let mut index = state.index.clone();
         if moving {
@@ -171,10 +189,10 @@ impl Store {
                             filenames.reserve(&entry.filename);
                         }
                     }
-                    for metadata in index
+                    for (&doc_id, metadata) in index
                         .documents
-                        .values_mut()
-                        .filter(|doc| doc.space_id == Some(id))
+                        .iter_mut()
+                        .filter(|(_, doc)| doc.space_id == Some(id))
                     {
                         let filename = filenames
                             .claim(
@@ -191,6 +209,7 @@ impl Store {
                             target,
                             false,
                             &mut created,
+                            state.documents.get(&doc_id),
                         )
                         .await?;
                         metadata.filename = filename;
@@ -215,9 +234,9 @@ impl Store {
             state
                 .index
                 .documents
-                .values()
-                .filter(|doc| doc.space_id == Some(id))
-                .cloned()
+                .iter()
+                .filter(|(_, doc)| doc.space_id == Some(id))
+                .map(|(id, meta)| (meta.clone(), state.documents.get(id).and_then(move_version)))
                 .collect()
         } else {
             Vec::new()
@@ -240,8 +259,8 @@ impl Store {
             .extend(imported.into_iter().map(|document| (document.id, document)));
         // A dedicated previous folder stays as a copy. The shared folder
         // drops the relocated documents while retaining its other Spaces.
-        for metadata in previous {
-            clean_document_files(&metadata, &state.directory).await;
+        for (metadata, expected) in previous {
+            clean_document_files(&metadata, &state.directory, expected).await;
         }
         state.connected.changed(Some(id));
         Ok(imported_ids)
@@ -294,9 +313,16 @@ impl Store {
                     None,
                 )
                 .await?;
-            if let Err(error) =
-                copy_document_files(&metadata, &filename, &source, target, false, &mut created)
-                    .await
+            if let Err(error) = copy_document_files(
+                &metadata,
+                &filename,
+                &source,
+                target,
+                false,
+                &mut created,
+                Some(&document),
+            )
+            .await
             {
                 remove_copies(&created).await;
                 return Err(error.into());
@@ -316,21 +342,12 @@ impl Store {
                 document = current;
             }
         }
-        let previous_file = state.documents[&id].markdown_file;
+        let previous_file = move_version(&state.documents[&id]);
         state.documents.insert(id, document.clone());
         state.connected.changed(metadata.space_id);
         state.connected.changed(space_id);
         if moving {
-            let mut unchanged = true;
-            if let Some(expected) = previous_file {
-                unchanged =
-                    markdown_files::checked_bytes(&source.join(&metadata.filename), expected)
-                        .await
-                        .is_ok();
-            }
-            if unchanged {
-                clean_document_files(&metadata, &source).await;
-            }
+            clean_document_files(&metadata, &source, previous_file).await;
         }
         Ok(Some(document))
     }
@@ -593,24 +610,35 @@ pub(super) async fn load_folder(
     let mut documents = Vec::with_capacity(entries.len());
     let mut found_body = false;
     for (id, mut metadata) in entries {
-        let document = if metadata.drawing {
+        let loaded = if metadata.drawing {
             let document = timeout(
                 markdown_files::READ_TIMEOUT,
                 load_document(folder, id, &mut metadata),
             )
             .await
             .map_err(io::Error::from)??;
-            found_body = true;
-            document
-        } else if let Some(document) = markdown_files::load(folder, id, &mut metadata, None).await?
-        {
+            Some(document)
+        } else {
+            match markdown_files::load(folder, id, &mut metadata, None).await {
+                Err(error @ (StoreError::InvalidExtension(_) | StoreError::Corrupt { .. }))
+                    if metadata.extension.is_some() =>
+                {
+                    // A partial external write should not hide the rest of the
+                    // folder or become a blank revision. Retry on the next read.
+                    found_body = true;
+                    eprintln!("Could not load {}: {error}", metadata.filename);
+                    None
+                }
+                result => result?,
+            }
+        };
+        let document = if let Some(document) = loaded {
             found_body = true;
             document
         } else {
-            // Keep the index entry so one missing file won't hide its neighbors.
-            let mut document = metadata.document(id, String::new());
-            document.board_markdown = metadata.board.then(String::new);
-            document
+            let mut placeholder = metadata.document(id, String::new());
+            placeholder.board_markdown = metadata.board.then(String::new);
+            placeholder
         };
         documents.push((document, metadata));
     }
@@ -790,7 +818,30 @@ async fn read_import(
     Ok(imported)
 }
 
-async fn clean_document_files(metadata: &DocumentMetadata, folder: &Path) {
+fn move_version(document: &Document) -> Option<MarkdownFile> {
+    // Extension bodies in the main folder have no dedicated file stamp.
+    document.markdown_file.or_else(|| {
+        document
+            .extension
+            .as_ref()
+            .map(|body| MarkdownFile::new(body.source.as_bytes(), None))
+    })
+}
+
+async fn clean_document_files(
+    metadata: &DocumentMetadata,
+    folder: &Path,
+    expected: Option<MarkdownFile>,
+) {
+    // Keep an outside edit that arrived while the move was being committed.
+    if let Some(expected) = expected {
+        if markdown_files::checked_bytes(&folder.join(&metadata.filename), expected)
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
     for name in document_files_for(metadata) {
         super::remove_old_body(folder, name).await;
     }

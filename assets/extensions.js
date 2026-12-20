@@ -3,6 +3,18 @@
 // current answer, so signing in from another computer shows the same switches.
 const ENDPOINT = "/api/extensions";
 
+// Only the library needs the server's bundled extension catalogue. It supplies
+// text and local creation links, never script, HTML or an external URL.
+export async function loadExtensionManifest() {
+  const manifest = await window.GraphoHost.manifests();
+  return manifest.filter(item =>
+    item.api_version === 1 &&
+    /^[a-z][a-z0-9-]*$/.test(item.id) &&
+    /^[a-z][a-z0-9-]*$/.test(item.document_type) &&
+    /^\/[a-z][a-z0-9-]*\/new$/.test(item.new_url)
+  );
+}
+
 let enabled = new Set();
 let loaded = false;
 let refreshing = null;

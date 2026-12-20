@@ -23,6 +23,47 @@ pub fn find(path: &str) -> Option<Asset> {
             bytes: include_bytes!("../assets/theme.js"),
             content_type: "text/javascript; charset=utf-8",
         },
+        "extension-host.js" => script(include_bytes!("../assets/extension-host.js")),
+        "dialogue/joint.js" => script(include_bytes!("../assets/dialogue/joint.js")),
+        "dialogue/profiles.js" => script(include_bytes!("../assets/dialogue/profiles.js")),
+        "dialogue/rules.js" => script(include_bytes!("../assets/dialogue/rules.js")),
+        "dialogue/model.js" => script(include_bytes!("../assets/dialogue/model.js")),
+        "dialogue/exchange.js" => script(include_bytes!("../assets/dialogue/exchange.js")),
+        "dialogue/graph.js" => script(include_bytes!("../assets/dialogue/graph.js")),
+        "dialogue/touch.js" => script(include_bytes!("../assets/dialogue/touch.js")),
+        "dialogue/branches.js" => script(include_bytes!("../assets/dialogue/branches.js")),
+        "dialogue/simulation.js" => script(include_bytes!("../assets/dialogue/simulation.js")),
+        "dialogue/storage.js" => script(include_bytes!("../assets/dialogue/storage.js")),
+        "dialogue/server.js" => script(include_bytes!("../assets/dialogue/server.js")),
+        "dialogue/editor.js" => script(include_bytes!("../assets/dialogue/editor.js")),
+        "dialogue/editor.css" => Asset {
+            bytes: include_bytes!("../assets/dialogue/editor.css"),
+            content_type: "text/css; charset=utf-8",
+        },
+        "dialogue/node-editor.css" => Asset {
+            bytes: include_bytes!("../assets/dialogue/node-editor.css"),
+            content_type: "text/css; charset=utf-8",
+        },
+        "dialogue/branches.css" => Asset {
+            bytes: include_bytes!("../assets/dialogue/branches.css"),
+            content_type: "text/css; charset=utf-8",
+        },
+        "dialogue/simulation.css" => Asset {
+            bytes: include_bytes!("../assets/dialogue/simulation.css"),
+            content_type: "text/css; charset=utf-8",
+        },
+        "dialogue/icons.css" => Asset {
+            bytes: include_bytes!("../assets/dialogue/icons.css"),
+            content_type: "text/css; charset=utf-8",
+        },
+        "dialogue/NotoSerif-Regular.ttf" => Asset {
+            bytes: include_bytes!("../assets/dialogue/NotoSerif-Regular.ttf"),
+            content_type: "font/ttf",
+        },
+        "dialogue/NotoSerif-OFL.txt" => Asset {
+            bytes: include_bytes!("../assets/dialogue/NotoSerif-OFL.txt"),
+            content_type: "text/plain; charset=utf-8",
+        },
         "home.js" => Asset {
             bytes: include_bytes!("../assets/home.js"),
             content_type: "text/javascript; charset=utf-8",

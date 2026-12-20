@@ -1,0 +1,119 @@
+/* Google Material icons from material_common_sprite1066_gm3_grey_medium.
+   Inline masks inherit each control's theme and state.
+   Each comment names the individual SVG from the source collection. */
+.with-icon::before, .icon-only::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: var(--icon-size, 18px);
+  height: var(--icon-size, 18px);
+  pointer-events: none;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+button.with-icon::before { margin: -2px 6px 0 0; }
+.icon-only::before { display: block; margin: auto; }
+.icon-only { --icon-size: 20px; }
+#close-files, #close-search, #close-preview, #close-node, #close-checks { padding: 6px; min-width: 36px; min-height: 36px; }
+@media (max-width: 780px), (pointer: coarse) {
+  #close-files, #close-search, #close-node, #close-checks { min-width: 44px; min-height: 44px; }
+}
+#check-count, #add-choice { --icon-size: 16px; }
+@media (max-width: 430px) {
+  button.with-icon { --icon-size: 16px; }
+  button.with-icon::before { margin-right: 4px; }
+}
+@media (forced-colors: active) {
+  .with-icon::before, .icon-only::before {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
+}
+
+/* arrow_back_18.svg */
+#all-dialogues, .br-heading > button, .follow-reply {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='3800 170 18 18'%3E%3Cpath d='M3814 178.25L3806.81 178.25L3810.03 175.03L3808.97 173.97L3803.94 179L3808.97 184.03L3810.03 182.97L3806.81 179.75L3814 179.75Z'/%3E%3C/svg%3E");
+}
+
+
+/* folder_18.svg */
+#exchange, #import-files {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1184 0 18 18'%3E%3Cpath d='M1187.148 14.398Q1186.608 14.4 1186.203 13.996A1.3 1.3 0 0 1 1185.801 13.051L1185.801 4.949Q1185.801 4.395 1186.203 3.996Q1186.609 3.603 1187.148 3.602L1191.2 3.602L1193 5.398L1198.852 5.398C1199.222 5.398 1199.539 5.535 1199.805 5.797Q1200.198 6.195 1200.199 6.75L1200.199 13.05Q1200.198 13.594 1199.805 13.996Q1199.407 14.399 1198.852 14.398ZM1187.148 13.051L1198.852 13.051L1198.852 6.75L1192.438 6.75L1190.637 4.95L1187.148 4.95ZM1187.148 13.051L1187.148 4.949Z'/%3E%3C/svg%3E");
+}
+
+/* content_copy_18.svg */
+#export-file {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='722 0 18 18'%3E%3Cpath d='M725.5 15.5L735 15.5L735 17L725.5 17C724.67 17 724 16.33 724 15.5L724 4L725.5 4ZM738 2.5L738 12.5C738 13.33 737.33 14 736.5 14L728.5 14C727.67 14 727 13.33 727 12.5L727 2.5C727 1.67 727.67 1 728.5 1L736.5 1C737.33 1 738 1.67 738 2.5M736.5 2.5L728.5 2.5L728.5 12.5L736.5 12.5Z'/%3E%3C/svg%3E");
+}
+
+/* save_18.svg */
+#save {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M13 2L3.5 2C2.67 2 2 2.67 2 3.5L2 14.5C2 15.33 2.67 16 3.5 16L14.5 16C15.33 16 16 15.33 16 14.5L16 5ZM14.5 14.5L3.5 14.5L3.5 3.5L12.38 3.5L14.5 5.62Z'/%3E%3Cpath d='M4.5 4.5L11.5 4.5L11.5 7.5L4.5 7.5Z'/%3E%3Ccircle cx='9' cy='11.5' r='2.25'/%3E%3C/svg%3E");
+}
+
+/* search_20.svg */
+#find {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1676 94 20 20'%3E%3Cpath d='M1691.938 111L1686.958 106.021Q1686.333 106.479 1685.583 106.74Q1684.833 107.001 1684 107Q1681.917 107 1680.458 105.542Q1679 104.083 1679 102Q1679 99.917 1680.458 98.458Q1681.917 97 1684 97Q1686.083 97 1687.542 98.458Q1689 99.917 1689 102Q1689 102.833 1688.74 103.583Q1688.479 104.333 1688.021 104.958L1693 109.938ZM1684 105.5Q1685.458 105.5 1686.479 104.479Q1687.5 103.458 1687.5 102Q1687.5 100.542 1686.479 99.521Q1685.458 98.5 1684 98.5Q1682.542 98.5 1681.521 99.521Q1680.5 100.542 1680.5 102Q1680.5 103.458 1681.521 104.479Q1682.542 105.5 1684 105.5'/%3E%3C/svg%3E");
+}
+
+/* arrow_upward_18.svg */
+.br-up, .br-down {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='3438 170 18 18'%3E%3Cpath d='M3446.25 185L3446.25 175.748L3442 180L3441 179L3447 173L3453 179L3452 180L3447.75 175.748L3447.75 185Z'/%3E%3C/svg%3E");
+}
+
+/* folder_outline.svg */
+#import-folder {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='3456 50 18 18'%3E%3Cpath d='M3468 60L3468 58L3467 58L3467 60L3465 60L3465 61L3467 61L3467 63L3468 63L3468 61L3470 61L3470 60ZM3471 55L3466 55L3464 53L3459 53C3458.45 53 3458 53.45 3458 54L3458 64C3458 64.55 3458.45 65 3459 65L3471 65C3471.55 65 3472 64.55 3472 64L3472 56C3472 55.45 3471.55 55 3471 55M3471 64L3459 64L3459 56L3471 56Z' fill-rule='evenodd'/%3E%3C/svg%3E");
+}
+
+
+/* add_20.svg */
+#add-node, #zoom-in {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='6162 0 20 20'%3E%3Cpath d='M6171.25 15L6171.25 10.75L6167 10.75L6167 9.25L6171.25 9.25L6171.25 5L6172.75 5L6172.75 9.25L6177 9.25L6177 10.75L6172.75 10.75L6172.75 15Z'/%3E%3C/svg%3E");
+}
+
+/* hierarchy_18.svg */
+#layout {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M3.75 7.5L8.25 7.5L8.25 12L9.75 12L9.75 7.5L14.25 7.5L14.25 12L15.75 12L15.75 6L2.25 6L2.25 12L3.75 12Z'/%3E%3Ccircle cx='9' cy='3' r='2'/%3E%3Ccircle cx='3' cy='15' r='2'/%3E%3Ccircle cx='15' cy='15' r='2'/%3E%3Ccircle cx='9' cy='15' r='2'/%3E%3C/svg%3E");
+}
+
+/* play_arrow_18.svg */
+#preview, #node-play {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1098 170 18 18'%3E%3Cpath d='M1104 175.64L1109.27 179L1104 182.36ZM1102 172L1102 186L1113 179Z'/%3E%3C/svg%3E");
+}
+
+/* undo_18.svg */
+#undo, #redo {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2834 0 18 18'%3E%3Cpath d='M2847.5 10A2.5 2.5 0 0 0 2845 7.5L2839.87 7.5L2841.81 9.44L2840.75 10.5L2837 6.75L2840.75 3L2841.81 4.06L2839.87 6L2845 6C2847.21 6 2849 7.79 2849 10C2849 12.21 2847.21 14 2845 14L2839 14L2839 12.5L2845 12.5A2.5 2.5 0 0 0 2847.5 10'/%3E%3C/svg%3E");
+}
+
+/* remove.svg */
+#zoom-out {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1154 94 20 20'%3E%3Cpath d='M1159 104.75L1159 103.25L1169 103.25L1169 104.75Z'/%3E%3C/svg%3E");
+}
+
+/* fullscreen_18.svg */
+#fit {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1250 0 18 18'%3E%3Cpath d='M1252 7L1253.5 7L1253.5 3.5L1257 3.5L1257 2L1252 2ZM1261 2L1261 3.5L1264.5 3.5L1264.5 7L1266 7L1266 2ZM1253.5 11L1252 11L1252 16L1257 16L1257 14.5L1253.5 14.5ZM1264.5 14.5L1261 14.5L1261 16L1266 16L1266 11L1264.5 11Z'/%3E%3C/svg%3E");
+}
+
+/* checklist_18.svg */
+#check-count, #node-checks {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='9350 0 18 18'%3E%3Cpath d='M9367 6.5L9360 6.5L9360 5L9367 5ZM9367 11.5L9360 11.5L9360 13L9367 13ZM9352.1 4.1L9351 5.2L9353.8 8L9358.4 3.4L9357.4 2.3L9353.8 5.9ZM9352.1 10.6L9351 11.7L9353.8 14.5L9358.4 9.9L9357.4 8.8L9353.9 12.3Z'/%3E%3C/svg%3E");
+}
+
+/* add_comment_18.svg */
+#add-choice {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='128 0 18 18'%3E%3Cpath d='M143.5 1L130.5 1C129.67 1 129 1.67 129 2.5L129 17L132 14L143.5 14C144.33 14 145 13.33 145 12.5L145 2.5C145 1.67 144.33 1 143.5 1M143.5 12.5L130.5 12.5L130.5 2.5L143.5 2.5Z'/%3E%3Cpath d='M136.25 11L137.75 11L137.75 8.25L140.5 8.25L140.5 6.75L137.75 6.75L137.75 4L136.25 4L136.25 6.75L133.5 6.75L133.5 8.25L136.25 8.25Z'/%3E%3C/svg%3E");
+}
+
+/* delete_18.svg */
+#delete-node {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='1052 50 18 18'%3E%3Cpath d='M1064 51L1064 50L1058 50L1058 51L1053 51L1053 53L1054 53L1054 66A2 2 0 0 0 1056 68L1066 68A2 2 0 0 0 1068 66L1068 53L1069 53L1069 51ZM1066 66L1056 66L1056 53L1066 53ZM1058 55L1060 55L1060 64L1058 64ZM1062 55L1064 55L1064 64L1062 64Z'/%3E%3C/svg%3E");
+}
+
+/* close_18.svg */
+#close-files, #close-search, #close-preview, #close-node, #close-checks, .br-remove {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='656 0 18 18'%3E%3Cpath d='M670 5.06L668.94 4L665 7.94L661.06 4L660 5.06L663.94 9L660 12.94L661.06 14L665 10.06L668.94 14L670 12.94L666.06 9Z'/%3E%3C/svg%3E");
+}

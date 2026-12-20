@@ -130,7 +130,8 @@ impl Current {
         let disk = transaction::hash_file(&live.join(&meta.filename)).await?;
         let external = disk != digest(doc.source().as_bytes());
         if external {
-            if state.tracked_markdown(id).is_none() {
+            if state.tracked_markdown(id).is_none() && !matches!(snapshot.kind, Kind::Extension(_))
+            {
                 return Err(bad(format!(
                     "{} changed outside Grapho. Restart and review again.",
                     meta.filename
@@ -140,6 +141,10 @@ impl Current {
             snapshot.source = fs::read_to_string(live.join(&meta.filename)).await?;
             if digest(snapshot.source.as_bytes()) != disk {
                 return Err(StoreError::FileChanged);
+            }
+            if let Kind::Extension(kind) = &snapshot.kind {
+                // Never append a malformed local edit as a version during a merge.
+                ExtensionBody::from_source(kind, snapshot.source.clone())?;
             }
             snapshot
                 .attachments
@@ -280,20 +285,21 @@ fn describe(snapshot: &Snapshot) -> String {
     let kind = match snapshot.kind {
         Kind::Board => "Board",
         Kind::Document => "Document",
+        Kind::Extension(ref id) => crate::extensions::by_type(id).map_or(id.as_str(), |m| m.label),
         _ => "Drawing",
     };
     let detail = match snapshot.kind {
-        Kind::Drawing | Kind::Legacy => snapshot.summary(None),
-        _ => snapshot
-            .source
-            .split_whitespace()
-            .take(36)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(180)
-            .collect(),
-    };
+        Kind::Drawing | Kind::Legacy => Cow::Owned(snapshot.summary(None)),
+        Kind::Extension(_) => Cow::Owned(snapshot.words()),
+        _ => Cow::Borrowed(snapshot.source.as_str()),
+    }
+    .split_whitespace()
+    .take(36)
+    .collect::<Vec<_>>()
+    .join(" ")
+    .chars()
+    .take(180)
+    .collect::<String>();
     format!(
         "{} · {kind}{} · {detail}",
         snapshot.title,
@@ -438,6 +444,7 @@ impl Package {
         for item in &m.documents {
             let id = item.id;
             let incoming = Snapshot::read(&self.scratch.0, &item.latest().snapshot).await?;
+            let suffix = incoming.suffix()?;
             let mut local = String::new();
             let mut owned = None;
             let mut decision = if fork || !state.index.documents.contains_key(&id) {
@@ -479,12 +486,12 @@ impl Package {
                     && state.index.documents[&id].title == incoming.title
                 {
                     let local = &state.index.documents[&id].filename;
-                    if valid_filename(local, incoming.suffix()) {
+                    if valid_filename(local, suffix) {
                         filename = local.clone();
                     }
                 }
                 filename = names
-                    .claim(&incoming.title, incoming.suffix(), Some(&filename), owned)
+                    .claim(&incoming.title, suffix, Some(&filename), owned)
                     .await?;
                 if !self.sync && filename_key(&filename) != filename_key(&item.filename) {
                     decision.group = Conflicting;
@@ -509,9 +516,7 @@ impl Package {
                     &titles.iter().map(String::as_str).collect(),
                 );
                 titles.insert(copy_name.clone());
-                copy_filename = names
-                    .claim(&copy_name, incoming.suffix(), None, None)
-                    .await?;
+                copy_filename = names.claim(&copy_name, suffix, None, None).await?;
             }
             review.rows.push(Row {
                 id,

@@ -12,6 +12,7 @@
   <script src="/assets/theme.js"></script>
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/quick-open.js" defer></script>
+  <script src="/assets/extension-host.js" defer></script>
   <script src="/assets/home.js" type="module"></script>
 </head>
 <body class="home-page">
@@ -203,6 +204,9 @@
           <svg class="drawing-glyph-icon" viewBox="0 0 24 24" fill="none">
             <path d="m4 20 4.5-1 11-11a2.5 2.5 0 0 0-3.5-3.5l-11 11L4 20Zm10-13.5 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
+          <svg class="dialogue-glyph-icon" viewBox="0 0 24 24" fill="none">
+            <path d="M5 4h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2ZM19 9a2 2 0 0 1 2 2v10l-5-3h-5a2 2 0 0 1-2-2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
         </span>
         <div class="document-thumb" aria-hidden="true">
           <div class="document-preview"></div>
@@ -269,14 +273,6 @@
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 3.5h9l5 5v12H5zM14 3.5v5h5M8.5 12h7m-7 4h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Document
         </a>
-        <a class="button button-quiet document-type-option" href="/board/new" data-document-extension="boards" hidden>
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M9 4.5v15m6-15v15M6 9h.5M11.5 9h1M11.5 13h1M17.5 9h.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          Board
-        </a>
-        <a class="button button-quiet document-type-option" href="/draw/new" data-document-extension="draw" hidden>
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m4 20 4.5-1 11-11a2.5 2.5 0 0 0-3.5-3.5l-11 11L4 20Zm10-13.5 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Drawing
-        </a>
       </div>
       <form class="modal-actions" method="dialog">
         <button class="button button-quiet" type="submit">Cancel</button>
@@ -308,26 +304,25 @@
   <dialog class="modal" id="extensionsDialog" aria-labelledby="extensionsTitle">
     <form class="modal-panel" method="dialog">
       <h2 id="extensionsTitle">Extensions</h2>
-      <p class="modal-description">These switches belong to the Grapho server, so every device that opens the library shares them.</p>
-      <label class="extension-option">
-        <input type="checkbox" data-extension="boards" aria-describedby="boardsDescription" autofocus>
-        <span>
-          <strong>Boards</strong>
-          <span class="extension-description" id="boardsDescription">Organize Markdown into columns and cards.</span>
-        </span>
-      </label>
-      <label class="extension-option">
-        <input type="checkbox" data-extension="draw" aria-describedby="drawDescription">
-        <span>
-          <strong>Draw</strong>
-          <span class="extension-description" id="drawDescription">Sketch freehand with a pencil.</span>
-        </span>
-      </label>
+      <p class="modal-description">These settings apply to every device on this server. Turning off an extension keeps existing documents accessible.</p>
+      <div id="extensionOptions">
+        <p class="modal-description" role="status">Loading extensions…</p>
+      </div>
       <div class="modal-actions">
         <button class="button button-quiet" type="submit">Done</button>
       </div>
     </form>
   </dialog>
+
+  <template id="extensionOptionTemplate">
+    <label class="extension-option">
+      <input type="checkbox">
+      <span>
+        <strong></strong>
+        <span class="extension-description"></span>
+      </span>
+    </label>
+  </template>
 
   <dialog class="modal recently-deleted" id="recentlyDeletedDialog" aria-labelledby="recentlyDeletedTitle">
     <div class="modal-panel">

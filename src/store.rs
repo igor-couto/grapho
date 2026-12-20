@@ -18,6 +18,9 @@ use crate::markdown::{self, ImageAttributes};
 
 mod connected;
 mod drawing;
+pub(crate) mod extension;
+use crate::extensions;
+use extension::ExtensionBody;
 mod filenames;
 pub(crate) mod history;
 mod markdown_files;
@@ -38,9 +41,6 @@ const DEFAULT_TITLE: &str = "Untitled document";
 const DEFAULT_BOARD_TITLE: &str = "Untitled board";
 const DEFAULT_DRAWING_TITLE: &str = "Untitled drawing";
 pub(crate) const INDEX_FILE: &str = "metadata.json";
-/// The opt-in features the library can switch on. These are the only names the
-/// Extensions dialog, the API, and the stored file accept.
-pub(crate) const EXTENSION_NAMES: [&str; 2] = ["boards", "draw"];
 /// The switches live beside the documents so every browser on this Grapho
 /// server shares them, a restart keeps them, and moving the folder carries
 /// them along.
@@ -85,6 +85,8 @@ pub struct Document {
     pub board_markdown: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drawing: Option<DrawingBody>,
+    #[serde(skip)]
+    pub(crate) extension: Option<ExtensionBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper_width: Option<u32>,
     pub created_at: u64,
@@ -110,6 +112,8 @@ struct DocumentMetadata {
     board: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     drawing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension: Option<String>,
     #[serde(default)]
     filename: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +135,7 @@ impl DocumentMetadata {
             title: document.title.clone(),
             board: document.board_markdown.is_some(),
             drawing: document.drawing.is_some(),
+            extension: document.extension.as_ref().map(|body| body.kind.clone()),
             filename,
             space_id: document.space_id,
             created_at: document.created_at,
@@ -154,6 +159,7 @@ impl DocumentMetadata {
             content,
             board_markdown: None,
             drawing: None,
+            extension: None,
             markdown_file: None,
             raw_markdown: None,
             timeline: self.timeline,
@@ -161,7 +167,9 @@ impl DocumentMetadata {
     }
 
     fn body_suffix(&self) -> &'static str {
-        if self.drawing && has_suffix(&self.filename, DRAWING_SUFFIX) {
+        if let Some(suffix) = self.extension.as_deref().and_then(extensions::suffix) {
+            suffix
+        } else if self.drawing && has_suffix(&self.filename, DRAWING_SUFFIX) {
             DRAWING_SUFFIX
         } else {
             MARKDOWN_SUFFIX
@@ -171,8 +179,7 @@ impl DocumentMetadata {
 
 pub(crate) enum DocumentKind {
     Text,
-    Board,
-    Drawing,
+    Extension(&'static extensions::Manifest),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -253,6 +260,10 @@ impl Document {
             Some(file) => format!("{generation}-{}", file.revision()),
             // Until the first checkpoint a drawing has no generation to
             // rotate when its scene changes between server starts.
+            None if self.extension.is_some() => format!(
+                "{generation}-{}",
+                MarkdownFile::new(self.source().as_bytes(), None).revision()
+            ),
             None if self.timeline.is_none() && self.drawing.is_some() => {
                 format!(
                     "local-{generation}-{}",
@@ -284,6 +295,7 @@ impl Document {
             content: String::new(),
             board_markdown: None,
             drawing: None,
+            extension: None,
             paper_width: None,
             created_at: now,
             updated_at: now,
@@ -323,6 +335,8 @@ pub struct DocumentSummary {
     pub board: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub drawing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
     pub excerpt: String,
     pub preview: String,
     pub word_count: usize,
@@ -367,6 +381,7 @@ pub enum StoreError {
     BoardImages,
     UnknownSpace,
     UnknownExtension,
+    InvalidExtension(&'static str),
     UnavailableSpace,
     FileChanged,
     Io(io::Error),
@@ -391,6 +406,7 @@ impl fmt::Display for StoreError {
             Self::NoBoardLayout => write!(f, "document has no board columns"),
             Self::BoardImages => write!(f, "document has images a board cannot hold"),
             Self::UnknownSpace => write!(f, "space does not exist"),
+            Self::InvalidExtension(message) => write!(f, "{message}"),
             Self::UnknownExtension => write!(f, "extension does not exist"),
             Self::UnavailableSpace => write!(f, "the Space's storage folder is unavailable"),
             Self::Io(error) => write!(f, "{error}"),
@@ -414,6 +430,7 @@ impl std::error::Error for StoreError {
             | Self::NoBoardLayout
             | Self::BoardImages
             | Self::UnknownSpace
+            | Self::InvalidExtension(_)
             | Self::UnknownExtension
             | Self::UnavailableSpace
             | Self::FileChanged
@@ -535,6 +552,18 @@ impl Store {
                 .and_then(|space| dedicated_documents.get_mut(&space))
             {
                 entries.push((id, metadata.clone()));
+            } else if metadata.extension.is_some() {
+                // Incomplete JSON must not block startup or enter history as a
+                // blank revision. The next open or scan retries the exact file.
+                let document = match markdown_files::load(&directory, id, metadata, None).await {
+                    Ok(Some(doc)) => doc,
+                    Ok(None) => metadata.document(id, String::new()),
+                    Err(error) => {
+                        eprintln!("Could not load {}: {error}", metadata.filename);
+                        metadata.document(id, String::new())
+                    }
+                };
+                documents.insert(id, document);
             } else {
                 documents.insert(id, load_document(&directory, id, metadata).await?);
             }
@@ -656,10 +685,7 @@ impl Store {
         &self,
         changes: &BTreeMap<String, bool>,
     ) -> Result<BTreeSet<String>, StoreError> {
-        if changes
-            .keys()
-            .any(|name| !EXTENSION_NAMES.contains(&name.as_str()))
-        {
+        if changes.keys().any(|name| !extensions::known(name)) {
             return Err(StoreError::UnknownExtension);
         }
 
@@ -771,7 +797,7 @@ impl Store {
                     Some(None) => return None,
                     None => (document, None),
                 };
-                let text = html_to_text(&document.content);
+                let text = document.search_text();
                 let title_match = search_excerpt(&document.title, &query);
                 let body_match = search_excerpt(&text, &query);
                 if title_match.is_none() && body_match.is_none() {
@@ -934,14 +960,17 @@ impl Store {
             .documents
             .get(&id)
             .filter(|document| document.deleted_at.is_none())
-            .map(|document| {
-                if document.drawing {
-                    DocumentKind::Drawing
+            .and_then(|document| {
+                let kind = if document.drawing {
+                    "drawing"
                 } else if document.board {
-                    DocumentKind::Board
+                    "board"
+                } else if let Some(kind) = document.extension.as_deref() {
+                    kind
                 } else {
-                    DocumentKind::Text
-                }
+                    return Some(DocumentKind::Text);
+                };
+                extensions::by_type(kind).map(DocumentKind::Extension)
             })
     }
 
@@ -990,6 +1019,7 @@ impl Store {
             for name in document_files_for(metadata) {
                 let bytes = fs::read(folder.join(name)).await?;
                 let mirror_name = if name == metadata.filename {
+                    check_extension_copy(metadata, state.documents.get(id), &bytes)?;
                     mirror_filename(*id, metadata.body_suffix())
                 } else {
                     name.to_owned()
@@ -1061,6 +1091,11 @@ impl Store {
             title,
             content: source.content,
             board_markdown: source.board_markdown,
+            extension: source
+                .extension
+                .as_ref()
+                .map(|body| body.duplicate(&state.documents, source.space_id))
+                .transpose()?,
             drawing: source
                 .drawing
                 .map(|body| body.into_native(id))
@@ -1184,7 +1219,7 @@ impl Store {
         if document.board_markdown.is_some() {
             return Ok(Some(document));
         }
-        if document.drawing.is_some() {
+        if document.drawing.is_some() || document.extension.is_some() {
             return Err(StoreError::WrongDocumentFormat);
         }
         let metadata = state.index.documents[&id].clone();
@@ -1280,7 +1315,11 @@ impl Store {
             _ => return Ok(None),
         };
 
-        if (document.board_markdown.is_some() || document.drawing.is_some()) && content.is_some() {
+        if (document.board_markdown.is_some()
+            || document.drawing.is_some()
+            || document.extension.is_some())
+            && content.is_some()
+        {
             return Err(StoreError::WrongDocumentFormat);
         }
 
@@ -1447,6 +1486,7 @@ impl Store {
                     &target,
                     owned == Some(&filename),
                     &mut created,
+                    state.documents.get(&id),
                 )
                 .await?;
                 metadata.filename = filename;
@@ -1565,7 +1605,7 @@ async fn read_extensions(directory: &Path) -> io::Result<BTreeSet<String>> {
             // does not have. Keep only the names both know.
             Ok(names
                 .into_iter()
-                .filter(|name| EXTENSION_NAMES.contains(&name.as_str()))
+                .filter(|name| extensions::known(name))
                 .collect())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
@@ -1575,9 +1615,9 @@ async fn read_extensions(directory: &Path) -> io::Result<BTreeSet<String>> {
 
 async fn write_extensions(directory: &Path, extensions: &BTreeSet<String>) -> io::Result<()> {
     // The dialog's order, so the small file stays stable and easy to read.
-    let names: Vec<&str> = EXTENSION_NAMES
+    let names: Vec<&str> = extensions::MANIFESTS
         .iter()
-        .copied()
+        .map(|m| m.id)
         .filter(|name| extensions.contains(*name))
         .collect();
     crate::settings::write_json(&directory.join(EXTENSIONS_FILE), &names).await
@@ -1667,6 +1707,11 @@ fn synchronize_board_heading(document: &mut Document) {
 impl State {
     fn tracked_markdown(&self, id: Uuid) -> Option<(&Path, &DocumentMetadata)> {
         let metadata = self.index.documents.get(&id)?;
+        // Game content can also be edited externally in the main folder.
+        // Reuse the checked file reads and revision tokens of dedicated Spaces.
+        if metadata.extension.is_some() {
+            return Some((self.folder_for(metadata.space_id), metadata));
+        }
         let folder = self
             .index
             .spaces
@@ -1706,10 +1751,7 @@ impl State {
         let folder = self.folder_for(document.space_id).to_path_buf();
         let old_metadata = self.index.documents.get(&id);
         let old_name = old_metadata.map(|m| m.filename.as_str());
-        let suffix = document
-            .drawing
-            .as_ref()
-            .map_or(MARKDOWN_SUFFIX, DrawingBody::suffix);
+        let suffix = document.body_suffix();
         let filename = match old_metadata {
             Some(old)
                 if old.title == document.title
@@ -1746,7 +1788,9 @@ impl State {
     ) -> Result<Document, StoreError> {
         self.require_available_space(document.space_id)?;
         let id = document.id;
-        if document.drawing.is_some() && self.connected.recheck.contains(&id) {
+        if (document.drawing.is_some() || document.extension.is_some())
+            && self.connected.recheck.contains(&id)
+        {
             // Startup read this scene, but could not publish its revision.
             // Reconcile it before accepting a write based on the old token.
             let current = self
@@ -1758,7 +1802,8 @@ impl State {
             return Err(StoreError::FileChanged);
         }
         let folder = self.folder_for(document.space_id).to_path_buf();
-        let track_markdown = document.drawing.is_none() && folder != self.directory;
+        let track_markdown = document.extension.is_some()
+            || (document.drawing.is_none() && folder != self.directory);
         let old_file = self
             .documents
             .get(&id)
@@ -1784,6 +1829,7 @@ impl State {
             || self.documents.get(&id).is_none_or(|old| {
                 old.board_markdown != document.board_markdown
                     || old.drawing != document.drawing
+                    || old.extension != document.extension
                     || old.content != document.content
             });
         let (image_attributes, images) = if let Some(r) = restore.as_mut() {
@@ -1793,7 +1839,10 @@ impl State {
                 old_metadata.map_or_else(ImageAttributes::new, |old| old.images.clone()),
                 BTreeMap::new(),
             )
-        } else if document.board_markdown.is_some() || document.drawing.is_some() {
+        } else if document.board_markdown.is_some()
+            || document.drawing.is_some()
+            || document.extension.is_some()
+        {
             document.raw_markdown = None;
             (ImageAttributes::new(), BTreeMap::new())
         } else {
@@ -1942,6 +1991,12 @@ async fn decode_document(
     metadata: &mut DocumentMetadata,
     source: String,
 ) -> Result<Document, StoreError> {
+    if let Some(kind) = &metadata.extension {
+        let body = ExtensionBody::from_source(kind, source)?;
+        let mut document = metadata.document(id, String::new());
+        document.extension = Some(body);
+        return Ok(document);
+    }
     if metadata.drawing {
         let mut document = metadata.document(id, String::new());
         document.drawing = Some(if metadata.body_suffix() == DRAWING_SUFFIX {
@@ -2002,6 +2057,12 @@ async fn read_index(directory: &Path) -> Result<LibraryIndex, StoreError> {
         let folder = folder_for(directory, &index.spaces, metadata.space_id);
         if !valid_filename(&metadata.filename, metadata.body_suffix())
             || (metadata.drawing && metadata.board)
+            || metadata.extension.as_deref().is_some_and(|kind| {
+                metadata.drawing
+                    || metadata.board
+                    || !metadata.images.is_empty()
+                    || extensions::suffix(kind).is_none()
+            })
             || !filenames.insert((folder, filename_key(&metadata.filename)))
             || metadata
                 .images
@@ -2048,6 +2109,7 @@ async fn read_uuid_markdown_index(
             metadata.space_id = None;
             metadata.board = false;
             metadata.drawing = false;
+            metadata.extension = None;
             index.documents.insert(id, metadata);
         } else if let Some(id) = markdown::attachment_owner(&name) {
             attachments.entry(id).or_default().push(name);
@@ -2085,6 +2147,21 @@ fn index_bytes(index: &LibraryIndex) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn check_extension_copy(
+    metadata: &DocumentMetadata,
+    expected: Option<&Document>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    if metadata.extension.is_some()
+        && expected.is_none_or(|doc| doc.extension.is_none() || doc.source().as_bytes() != bytes)
+    {
+        return Err(io::Error::other(
+            "The extension document changed on disk. Reopen it before copying.",
+        ));
+    }
+    Ok(())
+}
+
 async fn copy_document_files(
     metadata: &DocumentMetadata,
     filename: &str,
@@ -2092,6 +2169,7 @@ async fn copy_document_files(
     target: &Path,
     replace_body: bool,
     created: &mut Vec<PathBuf>,
+    expected: Option<&Document>,
 ) -> io::Result<()> {
     for name in metadata.images.keys() {
         let destination = target.join(name);
@@ -2110,6 +2188,7 @@ async fn copy_document_files(
     }
     let destination = target.join(filename);
     let body = fs::read(source.join(&metadata.filename)).await?;
+    check_extension_copy(metadata, expected, &body)?;
     if replace_body
         && fs::symlink_metadata(&destination)
             .await
@@ -2144,7 +2223,8 @@ pub(crate) fn mirror_document_id(path: &Path) -> Option<Uuid> {
     let name = path.file_name()?.to_str()?;
     let stem = name
         .strip_suffix(MARKDOWN_SUFFIX)
-        .or_else(|| name.strip_suffix(DRAWING_SUFFIX))?;
+        .or_else(|| name.strip_suffix(DRAWING_SUFFIX))
+        .or_else(|| name.strip_suffix(extensions::json_suffix(name)?))?;
     canonical_document_id(stem)
 }
 
@@ -2652,7 +2732,7 @@ fn search_excerpt(text: &str, query: &str) -> Option<SearchExcerpt> {
 }
 
 pub(crate) fn summary_for(document: &Document) -> DocumentSummary {
-    summarize(document, &html_to_text(&document.content))
+    summarize(document, &document.search_text())
 }
 
 fn summarize(document: &Document, text: &str) -> DocumentSummary {
@@ -2669,6 +2749,7 @@ fn summarize(document: &Document, text: &str) -> DocumentSummary {
         title: document.title.clone(),
         board: document.board_markdown.is_some(),
         drawing: document.drawing.is_some(),
+        extension: document.extension.as_ref().map(|body| body.kind.clone()),
         excerpt: make_excerpt(text),
         preview,
         word_count: text.split_whitespace().count(),

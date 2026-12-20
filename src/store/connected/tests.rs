@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::history::tests::{dialogue, save_dialogue};
 use serde_json::json;
 
 struct Library(PathBuf);
@@ -48,6 +49,11 @@ async fn adoption_rechecks_an_empty_destination_and_preserves_its_folder() {
     fs::write(&draft, "Important").await.unwrap();
     assert!(store.adopt_space_id(old, new).await.is_err());
     fs::remove_file(draft).await.unwrap();
+    let suffix = crate::extensions::suffix("dialogue").unwrap();
+    let conversation = root.project().join(format!("Ada{suffix}"));
+    fs::write(&conversation, dialogue("Hello")).await.unwrap();
+    assert!(store.adopt_space_id(old, new).await.is_err());
+    fs::remove_file(conversation).await.unwrap();
     store.adopt_space_id(old, new).await.unwrap();
     let store = root.load().await;
     let spaces = store.spaces().await;
@@ -161,6 +167,173 @@ async fn an_offline_edit_survives_unavailable_startup_and_reconnection() {
     assert_eq!(store.get(id).await.unwrap().source(), changed);
     assert!(store.scan_connected(space).await.unwrap().is_empty());
     assert!(store.list_deleted().await.is_empty());
+}
+
+#[tokio::test]
+async fn connected_dialogue_edits_check_bytes_and_preserve_the_last_valid_version() {
+    let (root, store, space) = Library::create().await;
+    store.set_connected_spaces([space]).await;
+    let id = Uuid::new_v4();
+    let old = save_dialogue(&store, id, Some(space), "Old").await;
+    let stale = old.file_revision().unwrap();
+    let file = root.project().join(format!("Ada{}", old.body_suffix()));
+    assert!(store.scan_connected(space).await.unwrap().is_empty());
+
+    // A copy tool can preserve both size and modification time.
+    let modified = fs::metadata(&file).await.unwrap().modified().unwrap();
+    let changed = dialogue("New");
+    fs::write(&file, &changed).await.unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(store.scan_connected(space).await.unwrap(), [id]);
+    assert_eq!(store.open(id).await.unwrap().unwrap().source(), changed);
+    assert!(store.scan_connected(space).await.unwrap().is_empty());
+    assert!(matches!(
+        store
+            .save_extension(id, "dialogue", "Ada", dialogue("Stale"), None, Some(&stale))
+            .await,
+        Err(StoreError::FileChanged)
+    ));
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), changed);
+
+    fs::write(&file, "{").await.unwrap();
+    assert!(store.scan_connected(space).await.is_err());
+    assert!(store.backup_snapshot(None).await.is_err());
+    assert!(store.move_document(id, None).await.is_err());
+    assert_eq!(store.get(id).await.unwrap().source(), changed);
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), "{");
+
+    fs::File::create(&file)
+        .await
+        .unwrap()
+        .set_len(extension::MAX_BYTES as u64 + 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.open(id).await,
+        Err(StoreError::InvalidExtension(_))
+    ));
+    assert!(matches!(
+        store.scan_connected(space).await,
+        Err(StoreError::InvalidExtension(_))
+    ));
+}
+
+#[tokio::test]
+async fn incomplete_dialogue_on_restart_does_not_hide_its_space_or_publish_a_blank_page() {
+    let (root, store, space) = Library::create().await;
+    let id = Uuid::new_v4();
+    let saved = save_dialogue(&store, id, Some(space), "Old").await;
+    let other = store.create_in_space(Some(space)).await.unwrap();
+    let file = root.project().join(format!("Ada{}", saved.body_suffix()));
+    drop(store);
+
+    fs::write(&file, "{").await.unwrap();
+    let store = root.load().await;
+    assert!(store.spaces().await[0].2);
+    let list = store.list().await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, other.id);
+    assert!(store.open(id).await.is_err());
+    assert!(store.search("Ada", None).await.is_empty());
+
+    fs::write(&file, dialogue("Restored")).await.unwrap();
+    let list = store.list().await;
+    let current = list.iter().find(|doc| doc.id == id).unwrap();
+    assert_eq!(current.extension.as_deref(), Some("dialogue"));
+    let loaded = store.open(id).await.unwrap().unwrap();
+    assert_eq!(loaded.source(), dialogue("Restored"));
+    assert_ne!(saved.file_revision(), loaded.file_revision());
+}
+
+#[tokio::test]
+async fn moving_a_space_reconciles_dialogue_edits_and_preserves_filename_collisions() {
+    let (root, store, space) = Library::create().await;
+    let id = Uuid::new_v4();
+    let doc = save_dialogue(&store, id, Some(space), "First").await;
+    let name = format!("Ada{}", doc.body_suffix());
+    let file = root.project().join(&name);
+    let occupied = root.0.join("library").join(&name);
+    fs::write(&occupied, "Unrelated").await.unwrap();
+    let general_folder = || Space {
+        name: "Project".into(),
+        folder: None,
+        watch: false,
+    };
+    fs::write(&file, "{}").await.unwrap();
+    assert!(store
+        .save_space(Some(space), general_folder(), false)
+        .await
+        .is_err());
+    let edited = dialogue("Outside edit");
+    fs::write(&file, &edited).await.unwrap();
+    store
+        .save_space(Some(space), general_folder(), false)
+        .await
+        .unwrap();
+    assert_eq!(store.open(id).await.unwrap().unwrap().source(), edited);
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), edited);
+    assert_eq!(fs::read_to_string(&occupied).await.unwrap(), "Unrelated");
+    let moved = root
+        .0
+        .join("library")
+        .join(format!("Ada (2){}", doc.body_suffix()));
+    assert_eq!(fs::read_to_string(&moved).await.unwrap(), edited);
+    drop(store);
+
+    let store = root.load().await;
+    assert_eq!(
+        store.search("outside edit", Some(Some(space))).await.len(),
+        1
+    );
+    let mut dedicated = general_folder();
+    dedicated.folder = Some(root.project());
+    store
+        .save_space(Some(space), dedicated, false)
+        .await
+        .unwrap();
+    assert!(!moved.exists());
+    let moved_again = store.move_document(id, None).await.unwrap().unwrap();
+    assert_eq!(moved_again.source(), edited);
+    assert_eq!(moved_again.space_id, None);
+    assert_eq!(fs::read_to_string(moved).await.unwrap(), edited);
+    assert_eq!(fs::read_to_string(file).await.unwrap(), edited);
+}
+
+#[tokio::test]
+async fn dialogue_mirrors_use_managed_names_and_reopen_without_the_space_folder() {
+    let (root, store, space) = Library::create().await;
+    let id = Uuid::new_v4();
+    let doc = save_dialogue(&store, id, Some(space), "Hello").await;
+    let name = format!("{id}{}", doc.body_suffix());
+    let snapshot = store.backup_snapshot(None).await.unwrap();
+    assert_eq!(managed_file_id(&name), Some(id));
+    assert_eq!(snapshot.files[&name], doc.source().as_bytes());
+    let backup = root.0.join("mirror");
+    fs::create_dir(&backup).await.unwrap();
+    fs::write(backup.join(INDEX_FILE), snapshot.index_bytes(None).unwrap())
+        .await
+        .unwrap();
+    fs::write(backup.join(&name), &snapshot.files[&name])
+        .await
+        .unwrap();
+    let restored = Store::load(backup).await.unwrap();
+    assert!(restored.spaces().await[0].1.folder.is_none());
+    assert_eq!(
+        restored.open(id).await.unwrap().unwrap().source(),
+        doc.source()
+    );
+    store.delete(id).await.unwrap();
+    let removal = store
+        .backup_snapshot(Some(&HashSet::from([id])))
+        .await
+        .unwrap();
+    assert!(removal.obsolete(&name));
+    assert!(!removal.obsolete("ada_whitley.json"));
 }
 
 #[tokio::test]

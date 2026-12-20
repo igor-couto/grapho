@@ -160,6 +160,11 @@ impl Snapshot {
         ids: &BTreeMap<Uuid, Uuid>,
     ) -> BTreeSet<(Uuid, String)> {
         let mut refs = BTreeSet::new();
+        // An extension owns its JSON. Even Markdown-looking text can be
+        // dialogue or script data that must survive a Space fork verbatim.
+        if matches!(self.kind, Kind::Extension(_)) {
+            return refs;
+        }
         let mut start = 0;
         let mut source = String::new();
         for (at, _) in &mut self.embedded {

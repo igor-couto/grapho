@@ -1,0 +1,151 @@
+/* Keep the title and actions reachable while long reply lists and rules scroll. */
+#node-editor {
+  --view-top: 0px;
+  --view-height: 100dvh;
+  inset-block: var(--view-top) calc(100% - var(--view-top) - var(--view-height));
+  width: min(clamp(810px, 74vw, 1080px), calc(100% - 40px));
+  max-height: min(94dvh, 1120px, var(--view-height) - 16px);
+  font-size: clamp(14px, 11px + .35vw, 16px);
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--line-strong);
+  box-shadow: 0 16px 54px #0007;
+  --gutter: clamp(26px, 2vw, 36px);
+}
+#node-editor[open] { display: flex; flex-direction: column; }
+#node-editor[data-page="conversation"] { width: min(520px, calc(100% - 40px)); }
+#node-editor::backdrop { background: rgb(0 0 0 / 65%); }
+.node-heading, .node-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 1em var(--gutter);
+  background: var(--surface-soft);
+}
+.node-heading { border-bottom: 1px solid var(--border); }
+#node-title, #node-key { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#node-title { font-size: 1.35em; font-weight: 500; color: var(--text); outline: none; }
+#node-key { font-size: .94em; color: var(--accent); }
+#node-key:not(:empty) { padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
+#close-node.icon-only { background: var(--surface-soft); margin-inline-start: auto; margin-inline-end: -7px; }
+#close-node, .follow-reply, .reply-rules, #variants {
+  border-color: transparent;
+  background: var(--surface);
+  color: var(--muted);
+}
+#close-node:hover, .follow-reply:hover:enabled, .reply-rules:hover, .reply-rules.configured, #variants {
+  color: var(--accent);
+}
+#node-body {
+  min-height: 0;
+  scroll-padding-block: 8px;
+  padding: 1.4em var(--gutter) 1.6em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) var(--surface);
+}
+#node-body :is(input, textarea, select):focus {
+  border-color: var(--accent);
+  outline: 1px solid var(--accent);
+  outline-offset: 0;
+}
+#node-body p { color: var(--muted); }
+#conversation, #route { display: grid; gap: 1em; }
+#node-body label { font-size: .9em; }
+#conversation input { font-size: 1.2em; }
+#node-fields :is(.line-heading label, h3) { font-size: 1.06em; color: var(--text); font-weight: 600; }
+.line-heading, .replies-heading { margin-bottom: .6em; }
+#variants, #add-choice, .reply-rules { font-size: .94em; padding: 5px 9px; }
+#line {
+  resize: vertical;
+  font-size: 1.22em;
+  line-height: 1.65;
+  padding: 12px 15px;
+  min-height: min(var(--line-min, 7em), var(--field-height, 100dvh));
+  field-sizing: content;
+  max-height: min(38dvh, var(--field-height, 100dvh));
+}
+.replies-heading { margin-top: 1.6em; }
+#choices { display: grid; gap: .6em; }
+.choice {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) minmax(128px, 23%) var(--follow-width, 2.5em) auto;
+  align-items: center;
+  gap: .55em;
+}
+.choice > span { color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.choice textarea {
+  field-sizing: content;
+  min-height: 2.65em;
+  max-height: min(10em, var(--field-height, 100dvh));
+  resize: vertical;
+  font-size: 1.04em;
+  padding: 8px 10px;
+}
+.choice select { min-height: 2.9em; text-overflow: ellipsis; font-size: .94em; color: var(--muted); }
+.choice .follow-reply { padding: 0; min-height: 35px; }
+.follow-reply::before { transform: scaleX(-1); }
+#metadata { margin-top: 1.5em; padding-top: 1.15em; border-top: 1px solid var(--border); }
+#node-body summary { cursor: pointer; }
+#metadata > summary { color: var(--muted); font-size: .94em; }
+#metadata > :not(summary) { margin-top: 12px; }
+#metadata > summary:hover, #metadata[open] > summary { color: var(--accent); }
+.node-properties { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.node-footer { border-top: 1px solid var(--border); gap: .65em; }
+#node-status { margin-inline-end: auto; color: var(--muted); font-size: .9em; overflow-wrap: anywhere; }
+#node-status.error { color: var(--danger); }
+#node-done { min-width: 6em; }
+@media (min-width: 900px) {
+  #line { --line-min: clamp(7em, 21dvh, 11em); padding: .8em 1em; }
+  /* Leave room for long reply lists. Longer dialogue still grows with its text. */
+  #node-fields:has(.choice:nth-child(6)) #line { --line-min: clamp(7em, 15dvh, 9em); }
+  #node-editor button { min-height: 2.6em; }
+  #node-editor #close-node { min-width: 2.6em; }
+  #node-editor #add-choice, #variants { padding-inline: .85em; }
+  #node-editor #add-choice { --icon-size: 1.25em; }
+  .node-footer button { padding-inline: 1em; }
+  #node-body :is(input, select) { padding: .55em .75em; }
+}
+@media (max-width: 700px) {
+  #node-editor, #node-editor[data-page="conversation"] {
+    --gutter: 15px;
+    width: calc(100% - 16px);
+    max-width: none;
+    max-height: calc(var(--view-height) - 16px);
+  }
+  .node-heading, .node-footer { padding-block: 8px; gap: 6px; }
+  #node-title { font-size: 1.1rem; }
+  #node-key:not(:empty) { padding-inline-start: 6px; font-size: .82rem; }
+  #node-body { padding-block: 12px; }
+  #line { padding: 9px; font-size: 16px; }
+  .choice { grid-template-columns: 1.1em minmax(0, 1fr) 44px auto; gap: 4px; }
+  .choice textarea { grid-column: 2 / -1; font-size: 16px; }
+  .choice select { grid-column: 2; font-size: 16px; }
+  .choice + .choice { margin-top: 4px; }
+  .node-properties { grid-template-columns: minmax(0, 1fr); }
+  .node-footer { flex-wrap: wrap; justify-content: flex-end; }
+  #node-status { font-size: .8rem; }
+  #node-status.error { flex-basis: 100%; }
+  #node-editor[data-short] #node-status:not(.error) { display: none; }
+  #node-done { min-width: 64px; }
+  .node-footer button { padding-inline: 8px; }
+  #node-checks:not([hidden])::before { display: none; }
+  .node-footer:has(#node-checks:not([hidden])) #node-status { flex: 1 0 100%; }
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #node-editor { --follow-width: 44px; }
+  #node-editor :is(button, input, select, .choice textarea, summary) { min-height: 44px; }
+  #node-editor .icon-only { min-width: 44px; }
+  #node-body :is(input, select, .choice textarea, #note) { font-size: 16px; }
+  #metadata > summary { padding-block: 12px; }
+}
+#node-body :is(#note, #route textarea) { max-height: var(--field-height, 100dvh); }
+@media (max-height: 520px) {
+  #node-editor { max-height: calc(var(--view-height) - 8px); }
+  .node-heading, .node-footer { padding-block: 4px; }
+}
+/* On a landscape phone with the keyboard up, keep Done and the text together. */
+#node-editor[data-short] { max-height: calc(var(--view-height) - 8px); }
+#node-editor[data-short] .node-heading { display: none; }
+#node-editor[data-short] .node-footer { padding-block: 4px; }
+#node-editor[data-short] #node-body { padding-block: 8px; }

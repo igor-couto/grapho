@@ -1,6 +1,6 @@
 [package]
 name = "grapho"
-version = "0.4.19"
+version = "0.4.20"
 edition = "2021"
 rust-version = "1.89"
 description = "A quiet, local-first document editor."
@@ -18,7 +18,7 @@ getrandom = "0.4"
 html-escape = "0.2"
 rpassword = "7.5.5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = "2"
 url = "2"

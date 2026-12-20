@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#232126">
+  <title>Dialogue · Grapho</title>
+  <link rel="icon" href="/assets/favicon.ico">
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/dialogue/editor.css">
+  <link rel="stylesheet" href="/assets/dialogue/node-editor.css">
+  <link rel="stylesheet" href="/assets/dialogue/branches.css">
+  <link rel="stylesheet" href="/assets/dialogue/simulation.css">
+  <link rel="stylesheet" href="/assets/dialogue/icons.css">
+  <script defer src="/assets/quick-open.js"></script>
+  <script defer src="/assets/extension-host.js"></script>
+  <script defer src="/assets/dialogue/joint.js"></script>
+  <script defer src="/assets/dialogue/profiles.js"></script>
+  <script defer src="/assets/dialogue/rules.js"></script>
+  <script defer src="/assets/dialogue/model.js"></script>
+  <script defer src="/assets/dialogue/exchange.js"></script>
+  <script defer src="/assets/dialogue/graph.js"></script>
+  <script defer src="/assets/dialogue/touch.js"></script>
+  <script defer src="/assets/dialogue/branches.js"></script>
+  <script defer src="/assets/dialogue/simulation.js"></script>
+  <script defer src="/assets/dialogue/storage.js"></script>
+  <script defer src="/assets/dialogue/server.js"></script>
+  <script defer src="/assets/dialogue/editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="all-dialogues" class="with-icon" type="button" aria-label="Back to library" title="Back to library"><span>Library</span></button>
+    <div class="file-info">
+      <input id="title" placeholder="Untitled dialogue" aria-label="Document title" maxlength="200" autocomplete="off" disabled>
+      <span id="status" role="status">Opening dialogue…</span>
+    </div>
+    <div class="actions">
+      <button type="button" id="exchange" class="with-icon" aria-label="Import or export" title="Import or export" disabled><span>Files</span></button>
+      <button type="button" id="save" class="accent with-icon" aria-label="Save" title="Save (Ctrl+S)" disabled><span>Save</span></button>
+    </div>
+  </header>
+  <main class="workspace" inert>
+    <section class="tree" aria-label="Dialogue tree">
+      <div class="tree-toolbar" role="toolbar" aria-label="Graph controls">
+        <div class="graph-actions">
+          <button type="button" id="add-node" class="accent with-icon" aria-label="Add node" title="Add node (N)">Node</button>
+          <button type="button" id="layout" class="with-icon" title="Arrange all nodes">Auto-layout</button>
+          <button type="button" id="preview" class="with-icon" aria-label="Play dialogue">Play<span> dialogue</span></button>
+          <button id="find" class="with-icon" aria-label="Find in dialogue" title="Find in dialogue (Ctrl+F)"><span>Find…</span></button>
+        </div>
+        <div class="history-controls" role="group" aria-label="History">
+          <button id="undo" class="icon-only" aria-label="Undo" title="Undo (Ctrl+Z)" disabled></button>
+          <button id="redo" class="icon-only" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled></button>
+        </div>
+        <div class="zoom-controls" role="group" aria-label="Graph zoom">
+          <button type="button" id="zoom-out" class="icon-only" aria-label="Zoom out" title="Zoom out"></button>
+          <button type="button" id="zoom-reset" aria-label="Reset zoom" title="Reset zoom to 100%">100%</button>
+          <button type="button" id="zoom-in" class="icon-only" aria-label="Zoom in" title="Zoom in"></button>
+          <button type="button" id="fit" class="icon-only" aria-label="Fit graph to view" title="Fit graph to view"></button>
+        </div>
+      </div>
+      <div id="viewport" tabindex="0" role="region" aria-label="Dialogue graph"
+           aria-description="Tap to edit. Swipe to pan. Pinch to zoom. Hold a node before dragging it. Tap a reply count to zoom in.">
+        <div id="paper"></div>
+      </div>
+    </section>
+  </main>
+  <footer class="graph-bar" inert>
+    <div id="recovery" hidden>
+      <span id="draft-name" role="status"></span>
+      <button id="recover">Restore</button>
+      <button id="discard">Discard</button>
+    </div>
+    <button id="version-history" hidden>History</button>
+    <button id="dialogue-settings" title="Speaker, export filename, game profile and opening rules">Conversation</button>
+    <button id="check-count" class="with-icon">Checks</button>
+  </footer>
+  <dialog id="node-editor" aria-labelledby="node-title" aria-describedby="node-key">
+    <header class="node-heading">
+      <h2 id="node-title" tabindex="-1" autofocus></h2>
+      <span id="node-key"></span>
+      <button id="close-node" class="icon-only" aria-label="Close editor" title="Return to graph (Esc)"></button>
+    </header>
+    <div id="node-body">
+      <section id="conversation" hidden>
+        <label>Entity name <input id="entity-name" spellcheck="false"></label>
+        <label>Export filename <input id="filename" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+        <div class="profile-picker">
+          <div>Game profile <strong id="profile-name"></strong></div>
+          <button type="button" id="choose-profile">Choose profile…</button>
+          <button type="button" id="reset-profile">Use generic</button>
+          <input id="profile-input" type="file" accept=".json,application/json" hidden>
+        </div>
+        <div class="spread">
+          <button id="openings">Opening rules</button>
+          <button id="write-start">Edit start node</button>
+        </div>
+      </section>
+      <section id="node-fields" hidden>
+        <div class="spread line-heading">
+          <label for="line">Dialogue</label>
+          <button id="variants">Line variants</button>
+        </div>
+        <textarea id="line" rows="4" placeholder="Write the speaker’s line…" title="Shift+Enter adds a reply"></textarea>
+        <div class="spread replies-heading">
+          <h3>Player replies</h3>
+          <button type="button" id="add-choice" class="with-icon" title="Add reply (Shift+Enter)">Add reply</button>
+        </div>
+        <div id="choices"></div>
+        <details id="metadata">
+          <summary>Node ID, speaker and notes</summary>
+          <div class="node-properties">
+            <label>Node ID <input id="node-id" spellcheck="false" pattern="[a-z0-9]+([_-][a-z0-9]+)*"></label>
+            <label>Speaker override <input id="speaker"></label>
+          </div>
+          <label>Author note <textarea id="note" rows="2"></textarea></label>
+          <div class="spread">
+            <button type="button" id="set-start">Set as start</button>
+            <button type="button" id="delete-node" class="danger with-icon" title="Delete node (Delete)">Delete node</button>
+          </div>
+        </details>
+      </section>
+      <section id="route" hidden></section>
+    </div>
+    <footer class="node-footer">
+      <span id="node-status" role="status"></span>
+      <button id="node-checks" class="with-icon" hidden>Checks</button>
+      <button id="node-play" class="with-icon">Play</button>
+      <button id="node-done" class="accent" title="Keep edits and return to graph (Esc)">Done</button>
+    </footer>
+  </dialog>
+  <dialog id="files" aria-labelledby="files-title">
+    <div class="spread">
+      <h2 id="files-title">Dialogue files</h2>
+      <button class="icon-only" id="close-files" aria-label="Close files"></button>
+    </div>
+    <section>
+      <h3>Import to this Space</h3>
+      <p>Choose dialogue JSON files. Include a .profile.json file to use its game rules.</p>
+      <div class="file-buttons">
+        <button id="import-files" class="with-icon">Choose files…</button>
+        <button id="import-folder" class="with-icon">Choose folder…</button>
+      </div>
+      <input id="file-input" type="file" multiple accept=".json,.dialoguedraft,.dialogue-draft,application/json" hidden>
+      <input id="folder" type="file" webkitdirectory multiple hidden>
+      <p id="import-summary" role="status"></p>
+      <button id="confirm-import" class="accent" hidden>Import</button>
+      <a id="open-imported" hidden></a>
+    </section>
+    <section>
+      <h3>Export</h3>
+      <p id="export-name"></p>
+      <div class="file-buttons">
+        <button id="export-file" class="with-icon" title="Download a copy (Ctrl+Shift+S)">This dialogue</button>
+        <button id="export-space">Whole Space (.zip)</button>
+      </div>
+      <p id="export-status" role="status"></p>
+    </section>
+  </dialog>
+  <dialog id="checks" aria-labelledby="checks-title">
+    <div class="spread">
+      <h2 id="checks-title">Checks</h2>
+      <button id="close-checks" class="icon-only" aria-label="Close checks" title="Close checks (Esc)"></button>
+    </div>
+    <ul id="issues"></ul>
+  </dialog>
+  <dialog id="playtest" aria-labelledby="playtest-title"></dialog>
+  <dialog id="search" aria-labelledby="find-title">
+    <div class="spread">
+      <h2 id="find-title">Find in dialogue</h2>
+      <button id="close-search" class="icon-only" aria-label="Close search" title="Close search (Esc)"></button>
+    </div>
+    <input id="query" type="search" placeholder="Line, speaker, node or rule" aria-label="Search dialogue">
+    <div class="spread scope">
+      <select id="scope" aria-label="Search scope"><option>This dialogue</option><option>This Space</option></select>
+    </div>
+    <p id="coverage" role="status"></p>
+    <div id="matches"></div>
+  </dialog>
+</body>
+</html>

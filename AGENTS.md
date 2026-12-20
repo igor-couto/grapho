@@ -382,8 +382,35 @@ them. New Document shows a picker when a document extension is enabled or a
 named Space exists: it chooses the document type and the Space the draft is
 created in. The Space choice starts with the Space the library is filtered to,
 or General when the library shows all documents, and the type links carry it as
-`?space=` into the document, board, or drawing page. Without either reason to
+`?space=` into the selected editor. Without either reason to
 ask, New Document stays a direct link into a General document.
+
+### Built-in document extensions
+
+`src/extensions.rs` registers trusted tools. The protected manifest endpoint
+supplies the picker, switch labels, creation URLs, suffixes and document types.
+Keep editor HTML and assets compiled into the binary. Library data and game
+profiles cannot provide code or paths. Keep the existing Markdown and drawing
+codecs and URLs for older clients. Switching a tool off hides creation and
+leaves existing documents accessible.
+
+For another JSON type, supply a registered codec in `src/store/extension/`
+and a unique suffix. Validate editable structure before opening, saving,
+restoring or transferring. Provide plain search text and copy semantics.
+`assets/extension-host.js` exposes same-origin documents, manifests, navigation,
+UUIDs and history. The protected routes are in `src/api/extension.rs`.
+Creating a document omits the revision. Replacing it requires the exact
+acknowledged revision. A stale write returns 409. The index stores the type,
+never the game profile or body. History and portable packages retain the
+original source. Preserve existing source order when sending game JSON.
+
+The Dialogue editor in `assets/dialogue/` uses this contract. Keep its graph,
+node editor and simulator dark and lazy-loaded. Game-specific catalogues,
+presets and JSON fixtures belong in each game project. Game export excludes
+the authoring envelope. Use portable Spaces for complete copies with history.
+
+### Boards
+
 Boards use the ordinary document ID, filename, Space, and backup paths, with a
 board flag in the index. Board saves keep the source Markdown verbatim and
 derive a sanitized HTML projection for library previews and search. The board
@@ -1189,6 +1216,7 @@ packages:
 node --test test/editing-regressions.mjs "test/*.test.mjs"  # writing, selection, Unicode, undo and redo
 node test/run.mjs          # editor geometry, typing, Markdown source, undo, PDF
 node test/app-check.mjs    # real server: sanitizer, save, mouse, reload
+node test/app-check.mjs --dialogue # protected editor, phone gestures, recovery, imports and game ZIP
 node test/app-check.mjs --history  # protected synthetic library, all editors and themes
 node test/app-check.mjs --portable # two synthetic servers, browser round trip and conflicts
 node test/app-check.mjs --sync # archive round trip, pairing, phone edits and conflict review
@@ -1221,6 +1249,10 @@ build tools.
 The default server address is `127.0.0.1:25265`. The port spells `BLANK` on a
 phone keypad and is unassigned, so it should not collide with common dev servers.
 Do not start a second server on that port while one is running.
+
+Set `GRAPHO_DIALOGUE_DIR` to a folder containing two or more playable JSON files
+and an optional game profile to include that project in the Dialogue browser
+round trip. Only disposable test servers receive these imports.
 
 ## Housekeeping
 

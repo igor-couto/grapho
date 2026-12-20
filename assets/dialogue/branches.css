@@ -1,0 +1,97 @@
+/* The branch form lives inside the node dialog's scrollable body. */
+#route {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+#route :is(button, input, select, textarea) {
+  min-width: 0;
+  font-size: 1em;
+}
+#route :is(input, select, textarea) { color: var(--text); }
+#route select { text-overflow: ellipsis; }
+#route h3 { color: var(--accent); font-size: 1em; }
+#route .br-divider { padding-top: 12px; border-top: 1px solid var(--border); }
+#route .br-row { display: flex; align-items: center; gap: 7px; }
+#route .br-row > :first-child { flex: 1; min-width: 0; }
+#route .br-row > label { flex: 1; min-width: 0; }
+#route .br-row > input[type=number] { width: 35%; }
+#route .br-heading { color: var(--muted); font-size: .94em; }
+#route .br-heading > button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#route .br-context {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  max-height: 7.5em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+#route textarea { font-size: 1.2em; line-height: 1.55; padding: .65em .8em; }
+#route :is(.br-link, .br-add) {
+  background-color: var(--surface);
+  color: var(--accent);
+  border: 0;
+  padding: 4px 0;
+  text-align: left;
+  font-size: .94em;
+  justify-self: start;
+  width: auto;
+  max-width: 100%;
+}
+#route .br-link:hover:enabled { text-decoration: underline; }
+#route .br-add { cursor: pointer; }
+#route .br-add option { color: var(--text); background: var(--field); }
+#route .br-add option:disabled { color: var(--muted); }
+#route .br-icon { --icon-size: 17px; min-width: 33px; min-height: 34px; padding: 6px; color: var(--muted); }
+#route .br-down::before { transform: rotate(180deg); }
+#route .danger, #route .error { color: var(--danger); }
+#route .br-group, #route .br-rule, #route .br-destination, #route .br-outcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+#route .br-destination > span { font-size: .94em; color: var(--muted); }
+#route .br-picker, #route .br-search { min-width: 0; }
+#route .br-search p:not(:empty) { padding: 6px 0; }
+#route .br-search input { margin-bottom: 5px; }
+#route .br-search .br-row button { flex: none; }
+#route .br-rule + .br-rule { margin-top: 5px; }
+#route .br-nested {
+  border-left: 2px solid var(--border);
+  padding-left: 12px;
+  margin: 4px 0;
+}
+#route .br-route { min-width: 0; }
+#route .br-route > summary {
+  cursor: pointer;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: 4px;
+}
+#route .br-route[open] > summary, #route .br-route > summary:hover { color: var(--accent); }
+#route .br-rule-hint {
+  display: block;
+  white-space: normal;
+  margin-left: 1.1em;
+  font-size: .9em;
+  color: var(--muted);
+}
+#route .br-route[open] .br-rule-hint { display: none; }
+#route .br-route > :not(summary) { margin-top: 7px; }
+#route .br-route[open] {
+  padding: 0 0 4px 11px;
+  border-left: 1px solid var(--border);
+}
+#route summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 780px), (pointer: coarse) {
+  #route :is(button, input, textarea, select, summary) { min-height: 44px; }
+  #route :is(input, textarea, select, .br-add) { font-size: 16px; }
+  #route .br-icon, #route .br-link { min-width: 44px; }
+  #route :is(.br-destination, .br-picker) .br-link { text-align: center; }
+  #route .br-route > summary { padding-block: 10px; }
+}

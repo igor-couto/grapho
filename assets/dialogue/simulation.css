@@ -1,0 +1,96 @@
+#playtest {
+  width: min(660px, calc(100% - 24px));
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+#playtest .sim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#playtest .sim-row:first-child {
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+}
+
+#playtest #scenario,
+#playtest #sim-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+#playtest #scenario + .sim-row {
+  position: relative;
+  margin: 8px 0 16px;
+}
+
+#playtest #scenario + .sim-row > .sim-flag {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+#playtest .sim-flag {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  cursor: pointer;
+}
+
+#playtest input[type=checkbox] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#playtest #testState { width: 100%; }
+#playtest summary {
+  width: max-content;
+  max-width: 55%;
+  min-height: 36px;
+  line-height: 36px;
+  cursor: pointer;
+  color: var(--accent);
+}
+
+#playtest #sim-fields {
+  padding: 8px 0 14px;
+  align-items: end;
+}
+
+#playtest #testState .sim-row {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 16px;
+}
+
+#playtest #testState .sim-row input { flex: 1; }
+#playtest #preview-speaker { scroll-margin-block: 14px; }
+#playtest #sim-status:not(:empty) { margin-bottom: 12px; }
+#playtest #preview-line { line-height: 1.65; font-size: 1.12rem; }
+#playtest #results, #playtest #sim-status { color: var(--muted); font-size: .92rem; }
+#playtest #results { margin-top: 16px; }
+#playtest #results p + p { margin-top: 7px; }
+#playtest #restart-preview { margin-top: 0; }
+#playtest > .sim-row:last-child { margin-top: 18px; flex-wrap: wrap; }
+
+@media (max-width: 640px) {
+  #playtest { padding: 14px; }
+  #playtest #scenario, #playtest #sim-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  #playtest #testState .sim-row { flex-wrap: wrap; }
+  #playtest #testState .sim-row input { flex: 1 1 100%; }
+  #playtest > .sim-row:last-child button { flex: 1; padding-inline: 8px; }
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #playtest :is(input:not([type=checkbox]), select) { font-size: 16px; min-height: 44px; }
+  #playtest :is(button, summary, .sim-flag) { min-height: 44px; }
+  #playtest #close-preview { min-width: 44px; }
+  #playtest summary { line-height: 44px; }
+}

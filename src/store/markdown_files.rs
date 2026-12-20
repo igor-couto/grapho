@@ -1,4 +1,5 @@
-//! On-demand reads of indexed Markdown in dedicated Space folders.
+//! On-demand reads of indexed Markdown and extension JSON in dedicated Space
+//! folders. Both use a digest of the original bytes for revision checks.
 use super::{decode_document, Document, DocumentMetadata, StoreError};
 use sha2::{Digest, Sha256};
 use std::io;
@@ -53,13 +54,36 @@ impl MarkdownFile {
     }
 }
 
-async fn read(path: &Path) -> io::Result<(Vec<u8>, MarkdownFile)> {
+pub(super) fn check_extension_file(file: &std::fs::Metadata) -> Result<(), StoreError> {
+    if !file.is_file() {
+        return Err(StoreError::InvalidExtension(
+            "Expected a regular extension file.",
+        ));
+    }
+    if file.len() > super::extension::MAX_BYTES as u64 {
+        return Err(StoreError::InvalidExtension("This document exceeds 8 MiB."));
+    }
+    Ok(())
+}
+
+async fn read(path: &Path, extension: bool) -> Result<(Vec<u8>, MarkdownFile), StoreError> {
+    if extension {
+        check_extension_file(&fs::symlink_metadata(path).await?)?;
+    }
     let mut file = fs::File::open(path).await?;
     let stamp = FileStamp::read(&file.metadata().await?);
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).await?;
+    let limit = if extension {
+        super::extension::MAX_BYTES as u64
+    } else {
+        stamp.len
+    };
+    (&mut file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await?;
     if stamp != FileStamp::read(&file.metadata().await?) || stamp.len != bytes.len() as u64 {
-        return Err(io::Error::other("Markdown changed while it was being read"));
+        return Err(io::Error::other("Document changed while it was being read").into());
     }
     let version = MarkdownFile::new(&bytes, Some(stamp));
     Ok((bytes, version))
@@ -73,10 +97,12 @@ pub(super) async fn load(
 ) -> Result<Option<Document>, StoreError> {
     timeout(READ_TIMEOUT, async {
         let path = folder.join(&metadata.filename);
-        let (bytes, file) = match read(&path).await {
+        let (bytes, file) = match read(&path, metadata.extension.is_some()).await {
             Ok(result) => result,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
         };
         if let Some(cached) = cached.filter(|doc| {
             doc.markdown_file
@@ -88,7 +114,7 @@ pub(super) async fn load(
         }
         let source = String::from_utf8(bytes).map_err(|error| StoreError::Corrupt {
             path,
-            message: format!("could not read the document as UTF-8 Markdown: {error}"),
+            message: format!("could not read the document as UTF-8: {error}"),
         })?;
         let mut document = decode_document(folder, id, metadata, source).await?;
         document.markdown_file = Some(file);
@@ -134,7 +160,10 @@ pub(super) async fn scan(
             let file = async {
                 let stamp =
                     FileStamp::read(&fs::metadata(folder.join(&metadata.filename)).await.ok()?);
-                let document = if read_changed && Some(stamp) != *cached_stamp {
+                // A missing or malformed extension body leaves a placeholder
+                // at startup. Never show it as an empty Markdown document.
+                let needs_body = metadata.extension.is_some() && cached_stamp.is_none();
+                let document = if needs_body || (read_changed && Some(stamp) != *cached_stamp) {
                     Some(
                         load(&folder, *id, &mut metadata.clone(), None)
                             .await
@@ -154,9 +183,14 @@ pub(super) async fn scan(
         }
     })
     .await;
-    if read_changed {
-        // Search results must come from a body whose status we could verify.
-        files.extend(entries[files.len()..].iter().map(|(id, ..)| (*id, None)));
-    }
+    // Omit unverifiable search results and placeholders after a timeout.
+    files.extend(
+        entries[files.len()..]
+            .iter()
+            .filter(|(_, meta, stamp)| {
+                read_changed || (meta.extension.is_some() && stamp.is_none())
+            })
+            .map(|(id, ..)| (*id, None)),
+    );
     files
 }

@@ -2147,7 +2147,7 @@ function handleLinkInputKeydown(event) {
     returnToLinkDocuments();
   } else if (event.key === "ArrowRight" && !linkPicker.headingView) {
     const page = linkPicker.visible[linkPicker.selected];
-    if (page) {
+    if (page && hasLinkHeadings(page)) {
       event.preventDefault();
       openLinkHeadings(page);
     }
@@ -2360,6 +2360,10 @@ function linkStartsWord(title, index) {
   return !/[\p{L}\p{N}]/u.test(title.charAt(index - 1));
 }
 
+function hasLinkHeadings(page) {
+  return !page.drawing && !page.extension;
+}
+
 function createLinkResult(result, index, terms) {
   const option = document.createElement("li");
   option.className = "link-result";
@@ -2393,8 +2397,11 @@ function createLinkResult(result, index, terms) {
 
   const meta = document.createElement("span");
   meta.className = "link-result-meta";
-  meta.textContent = linkEditedLabel(result.updated_at);
+  const type = result.board ? "Board" : result.drawing ? "Drawing" : result.extension;
+  meta.textContent = (type ? type[0].toUpperCase() + type.slice(1) + " · " : "") +
+    linkEditedLabel(result.updated_at);
   info.appendChild(meta);
+  if (!hasLinkHeadings(result)) return option;
 
   const action = document.createElement("span");
   action.setAttribute("role", "gridcell");

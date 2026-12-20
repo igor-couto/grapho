@@ -56,6 +56,7 @@
   --accent-wash: #f5f8ff;
   --board-icon: #a44d14;
   --drawing-icon: #7741b0;
+  --dialogue-icon: #0e726c;
   --danger: #b23b2b;
   --danger-soft: #f7e3df;
   /* Google Green 700. The version check is the app's one positive status, so
@@ -112,6 +113,7 @@ html[data-theme="dark"] {
   --accent-wash: #1a212e;
   --board-icon: #f0aa72;
   --drawing-icon: #c5a4fa;
+  --dialogue-icon: #76cfc3;
   --danger: #f08e7d;
   --danger-soft: #3a2421;
   /* Google Green 300 carries the same positive status on charcoal. */
@@ -819,6 +821,11 @@ html[data-theme="dark"] .new-document-button:hover {
   --document-type-color: var(--drawing-icon);
 }
 
+.document-card.is-dialogue,
+.document-type-option[data-document-extension="dialogue"] {
+  --document-type-color: var(--dialogue-icon);
+}
+
 .document-glyph {
   --glyph-accent: var(--document-type-color, var(--accent));
   display: grid;
@@ -840,8 +847,8 @@ html[data-theme="dark"] .new-document-button:hover {
 
 .document-card:not(.is-board) .board-glyph-icon,
 .document-card:not(.is-drawing) .drawing-glyph-icon,
-.document-card.is-board .document-glyph-icon,
-.document-card.is-drawing .document-glyph-icon {
+.document-card:not(.is-dialogue) .dialogue-glyph-icon,
+.document-card:is(.is-board, .is-drawing, .is-dialogue) .document-glyph-icon {
   display: none;
 }
 
@@ -1582,6 +1589,11 @@ html[data-theme="dark"] .skeleton {
   grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   gap: 10px;
   margin-top: 20px;
+}
+
+/* Four types fit in two balanced rows, including on a phone. */
+.document-type-options:has(> :nth-child(4 of :not([hidden]))) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .document-type-option {
@@ -2942,6 +2954,14 @@ html[data-theme="dark"] .toast.is-error {
 .editor-header.version-header {
   grid-template-columns: minmax(0, 1fr) auto;
 }
+
+#extensionsDialog .modal-panel, #newDocumentDialog .modal-panel {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#extensionOptions { margin-top: 16px; }
 
 .extension-option {
   display: flex;
@@ -5779,6 +5799,7 @@ body.is-resizing-paper * {
   gap: 3px;
   font: inherit;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 .history-layout nav button:hover { background: var(--surface); }
 .history-layout nav button[aria-pressed="true"] { background: var(--accent-soft); }
@@ -5792,6 +5813,14 @@ body.is-resizing-paper * {
 .history-content ins { color: var(--success); background: color-mix(in srgb, var(--success) 12%, var(--paper)); }
 .history-diff del + ins { margin-inline-start: .25em; }
 .history-diff :is(ins, del) { padding-inline: 2px; }
+.history-dialogue { overflow-wrap: anywhere; padding: 12px 0; border-top: 1px solid var(--line); }
+.history-dialogue:first-of-type { margin-top: 12px; }
+.history-dialogue h4 { font-size: 13px; margin: 0 0 6px; color: var(--ink-soft); }
+.history-dialogue p { margin: 0; }
+.history-rules { margin-top: 6px; }
+.history-rules summary { color: var(--ink-soft); font-size: 13px; cursor: pointer; }
+.history-rules p, .history-rules .history-diff { margin: 4px 0 0; font: 13px/1.6 var(--font-mono); }
+.history-help { color: var(--ink-soft); font-size: 13px; }
 .history-pictures { display: flex; gap: 12px; margin-block: 18px; }
 .history-pictures figure { margin: 0; min-width: 0; flex: 1; }
 .history-pictures figcaption { color: var(--ink-soft); margin-bottom: 6px; }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::history::tests::{dialogue, save_dialogue};
 use compare::{Choice, Group};
 
 const ORIGIN: &str = "http://127.0.0.1:39123";
@@ -40,6 +41,74 @@ async fn draft(db: &Store, id: Uuid, title: &str, text: &str) {
     db.save_draft(id, Some(title.into()), Some(text.into()), None)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn dialogue_round_trip_and_fork_leave_script_text_and_original_filename_intact() {
+    let (_a, a) = store().await;
+    let (b_root, b) = store().await;
+    let id = Uuid::new_v4();
+    let line = format!("Look at [this]({ORIGIN}/doc/{id})");
+    save_dialogue(&a, id, None, &line).await;
+    let p = package(&a, None).await;
+    let mut options = Options::default();
+    let plan = review(&b, &p, &mut options).await;
+    let row = &plan.rows[0];
+    assert!(row
+        .filename
+        .ends_with(crate::extensions::suffix("dialogue").unwrap()));
+    assert!(row.incoming.contains(&line));
+    assert_eq!(apply(&b, &p, &options).await, [id]);
+    let returned = package(&b, plan.space).await;
+    assert_eq!(
+        review(&a, &returned, &mut Options::default()).await.rows[0].group,
+        Group::Unchanged
+    );
+    options.fork = true;
+    review(&b, &p, &mut options).await;
+    options.choices.insert(id, Choice::Incoming);
+    let copy = p.fresh_id(id);
+    assert_eq!(apply(&b, &p, &options).await, [copy]);
+    drop(b);
+    let reopened = Store::load(b_root.0.clone()).await.unwrap();
+    for doc in [id, copy] {
+        assert_eq!(reopened.get(doc).await.unwrap().source(), dialogue(&line));
+    }
+}
+
+#[tokio::test]
+async fn unsupported_and_malformed_historical_dialogues_fail_before_review() {
+    let (_root, db) = store().await;
+    let id = Uuid::new_v4();
+    save_dialogue(&db, id, None, "One").await;
+    save_dialogue(&db, id, None, "Two").await;
+    let p = package(&db, None).await;
+    let revisions = &p.manifest.documents[0].entries;
+    assert_eq!(revisions.len(), 2);
+    let first = Snapshot::read(&p.scratch.0, &revisions[0].snapshot)
+        .await
+        .unwrap();
+    let latest = &revisions[1].snapshot;
+    for unsupported in [true, false] {
+        let mut invalid = first.clone();
+        if unsupported {
+            invalid.kind = Kind::Extension("unknown".into());
+        } else {
+            invalid.source = "{}".into();
+        }
+        let key = intern(&p.scratch.0, &serde_json::to_vec(&invalid).unwrap())
+            .await
+            .unwrap();
+        let mut manifest = p.manifest.clone();
+        manifest.documents[0].entries[0].snapshot = key.clone();
+        let objects = BTreeMap::from([
+            (key.clone(), p.scratch.0.join(key)),
+            (latest.clone(), p.scratch.0.join(latest)),
+        ]);
+        let dir = Scratch::new().await.unwrap();
+        archive::pack(&dir.0, &manifest, objects).await.unwrap();
+        assert!(Package::read(dir).await.is_err());
+    }
 }
 
 #[tokio::test]

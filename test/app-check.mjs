@@ -6,6 +6,7 @@
 // same document. It expects a built binary (target/debug/grapho) and Chrome.
 //
 //   node test/app-check.mjs
+//   node test/app-check.mjs --dialogue
 //   GRAPHO_BIN=/path/to/grapho CHROME_PATH=/path/to/chrome node test/app-check.mjs
 
 import { spawn } from "node:child_process";
@@ -292,6 +293,7 @@ async function main() {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), "grapho-app-chrome-"));
   const base = `http://127.0.0.1:${port}`;
   const historyOnly = process.argv.includes("--history");
+  const dialogueOnly = process.argv.includes("--dialogue");
   const config = await mkdtemp(path.join(os.tmpdir(), "grapho-app-config-"));
   const serverEnv = {
     ...process.env,
@@ -301,7 +303,7 @@ async function main() {
   };
   delete serverEnv.GRAPHO_PASSWORD_HASH;
   delete serverEnv.GRAPHO_PASSWORD_HASH_FILE;
-  if (historyOnly) {
+  if (historyOnly || dialogueOnly) {
     serverEnv.GRAPHO_PASSWORD_HASH = "$argon2id$v=19$m=19456,t=2,p=1$aGlzdG9yeS1maXh0dXJl$2HEWZojMYwhYnDqxR/kXh+1UVM0Qchz09ehNE2CQr+c";
   }
   const server = spawn(binary, [], {
@@ -373,6 +375,11 @@ async function main() {
     await cdp.send("Log.enable");
     await cdp.send("Page.enable");
     await waitForPage(cdp, base + "/", CHROME_START_TIMEOUT_MS);
+    if (dialogueOnly) {
+      const { checkDialogue } = await import("./dialogue-check.mjs");
+      await checkDialogue({ cdp, base, dataDir, evaluate, waitForExpression });
+      return;
+    }
     if (process.argv.includes("--portable") || process.argv.includes("--sync")) {
       const { checkPortable } = await import("./portable-check.mjs");
       await checkPortable({ binary, server, serverEnv, base, dataDir, cdp, evaluate, waitForExpression, freePort, waitFor });

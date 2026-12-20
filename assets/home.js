@@ -1,6 +1,7 @@
 import { watchTransfers } from "./transfer-events.js";
 import {
   extensionEnabled,
+  loadExtensionManifest,
   loadExtensions,
   onExtensionsChange,
   refreshExtensions,
@@ -24,6 +25,7 @@ import {
     sort: "modified",
     loaded: false,
     canChooseDocumentType: false,
+    extensionOptionsReady: null,
     duplicating: new Set(),
     converting: new Set(),
     busy: false,
@@ -83,7 +85,8 @@ import {
     els.newDocumentSpaceField = document.getElementById("newDocumentSpaceField");
     els.newDocumentSpace = document.getElementById("newDocumentSpace");
     els.documentTypeOptions = document.getElementById("documentTypeOptions");
-    els.extensionDocumentTypes = els.documentTypeOptions.querySelectorAll("[data-document-extension]");
+    els.extensionOptions = document.getElementById("extensionOptions");
+    els.extensionTemplate = document.getElementById("extensionOptionTemplate");
     els.extensionsButton = document.getElementById("extensionsButton");
     els.extensionsDialog = document.getElementById("extensionsDialog");
     els.searchDocuments = document.getElementById("searchDocuments");
@@ -138,9 +141,7 @@ import {
     applyView();
     syncSortMenu();
     bindStaticEvents();
-    syncExtensions();
     onExtensionsChange(syncExtensions);
-    loadExtensions();
     loadDocuments();
   }
 
@@ -245,6 +246,7 @@ import {
 
     els.extensionsButton.addEventListener("click", function () {
       closeLibraryMenu();
+      prepareExtensions();
       els.extensionsDialog.showModal();
       // Another computer may have changed the switches since this page loaded.
       refreshExtensions();
@@ -401,7 +403,7 @@ import {
     }
 
     try {
-      var payload = await request("/api/documents");
+      var [payload] = await Promise.all([request("/api/documents"), prepareExtensions()]);
       state.documents = Array.isArray(payload.documents) ? payload.documents : [];
       state.unavailableSpaces = new Set();
       var spaces = Array.isArray(payload.spaces) ? payload.spaces : [];
@@ -454,12 +456,53 @@ import {
     });
   }
 
+  function prepareExtensions() {
+    if (state.extensionOptionsReady) return state.extensionOptionsReady;
+    state.extensionOptionsReady = Promise.all([loadExtensionManifest(), loadExtensions()])
+      .then(function ([manifest]) {
+        var switches = document.createDocumentFragment();
+        var types = document.createDocumentFragment();
+        manifest.forEach(function (item, index) {
+          var label = els.extensionTemplate.content.cloneNode(true);
+          var toggle = label.querySelector("input");
+          toggle.dataset.extension = item.id;
+          toggle.autofocus = index === 0;
+          label.querySelector("strong").textContent = item.name;
+          var description = label.querySelector(".extension-description");
+          description.id = item.id + "Description";
+          description.textContent = item.description;
+          toggle.setAttribute("aria-describedby", description.id);
+          switches.append(label);
+
+          var option = document.createElement("a");
+          option.className = "button button-quiet document-type-option";
+          option.href = item.new_url;
+          option.search = els.newDocument.search;
+          option.dataset.documentExtension = item.id;
+          var glyphs = els.cardTemplate.content;
+          var icon = (glyphs.querySelector("." + item.document_type + "-glyph-icon") ||
+            glyphs.querySelector(".document-glyph-icon")).cloneNode(true);
+          icon.setAttribute("aria-hidden", "true");
+          option.append(icon, item.label);
+          types.append(option);
+        });
+        els.extensionOptions.replaceChildren(switches);
+        els.documentTypeOptions.append(types);
+        syncExtensions();
+      }, function () {
+        state.extensionOptionsReady = null;
+        els.extensionOptions.querySelector("[role=status]").textContent =
+          "Couldn't load extensions. Reopen this dialog to try again.";
+      });
+    return state.extensionOptionsReady;
+  }
+
   function syncExtensions() {
     els.extensionsDialog.querySelectorAll("[data-extension]").forEach(function (option) {
       option.checked = extensionEnabled(option.dataset.extension);
     });
     state.canChooseDocumentType = false;
-    els.extensionDocumentTypes.forEach(function (option) {
+    els.documentTypeOptions.querySelectorAll("[data-document-extension]").forEach(function (option) {
       option.hidden = !extensionEnabled(option.dataset.documentExtension);
       if (!option.hidden) state.canChooseDocumentType = true;
     });
@@ -893,6 +936,7 @@ import {
     syncCardMenu(card);
     card.element.classList.toggle("is-board", Boolean(document.board));
     card.element.classList.toggle("is-drawing", Boolean(document.drawing));
+    card.element.classList.toggle("is-dialogue", document.extension === "dialogue");
     card.link.href = "/doc/" + encodeURIComponent(document.id);
     var params = new URLSearchParams();
     if (state.space) params.set("space", state.space);
@@ -906,6 +950,7 @@ import {
     var openLabel = "Open ";
     if (document.board) openLabel += "board ";
     if (document.drawing) openLabel += "drawing ";
+    if (document.extension) openLabel += document.extension + " ";
     card.link.setAttribute("aria-label", openLabel + document.title + (showSpace ? " in " + spaceName : ""));
     card.title.title = document.title_match ? document.title : "";
     if (document.title_match) {
@@ -933,11 +978,10 @@ import {
     card.edited.title = "Edited " + dateTimeFormatter.format(updated);
   }
 
-  // Convert to board belongs to the Boards extension and only makes sense for
-  // ordinary documents: a board is already one, and a drawing is its own type.
+  // Only ordinary Markdown documents can be converted to boards.
   function syncCardMenu(card) {
     var document = card.document;
-    card.boardItem.hidden = !extensionEnabled("boards") || Boolean(document.board || document.drawing);
+    card.boardItem.hidden = !extensionEnabled("boards") || Boolean(document.board || document.drawing || document.extension);
   }
 
   function showMatch(element, excerpt) {

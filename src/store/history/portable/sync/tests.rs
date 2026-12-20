@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::history::tests::{dialogue, save_dialogue};
 use compare::Choice;
 
 const ORIGIN: &str = "http://127.0.0.1:40001";
@@ -525,6 +526,93 @@ async fn only_missing_objects_travel_and_invalid_scope_or_bytes_abort() {
     assert_eq!(count, 2, "only new revision and snapshot");
     b.apply(&increment, None).await;
     assert_eq!(a.summary().await.heads, b.summary().await.heads);
+}
+
+#[tokio::test]
+async fn sync_rechecks_external_dialogue_changes_before_applying_a_review() {
+    let a = Peer::new().await;
+    let b = Peer::new().await;
+    let id = Uuid::new_v4();
+    save_dialogue(&a.store, id, Some(a.space), "Base").await;
+    b.apply(&b.receive(&a, &[id]).await.0, None).await;
+    save_dialogue(&b.store, id, Some(b.space), "Remote").await;
+    let incoming = a.receive(&b, &[id]).await.0;
+    let approved = a.review(&incoming).await.auto();
+    let file = a
+        ._root
+        .0
+        .join(a.store.versions(id).await.unwrap().unwrap().filename);
+
+    fs::write(&file, "{").await.unwrap();
+    assert!(a
+        .store
+        .apply_space(&incoming, &approved, ORIGIN, 0)
+        .await
+        .is_err());
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), "{");
+
+    let external = dialogue("External edit");
+    fs::write(&file, &external).await.unwrap();
+    let Apply::Changed(review) = a
+        .store
+        .apply_space(&incoming, &approved, ORIGIN, 0)
+        .await
+        .unwrap()
+    else {
+        panic!("a stale automatic review replaced the dialogue");
+    };
+    assert_eq!(review.conflicts(), [id]);
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), external);
+    a.apply(&incoming, Some(Choice::Local)).await;
+    assert_eq!(a.store.get(id).await.unwrap().source(), external);
+}
+
+#[tokio::test]
+async fn dialogue_sync_previews_both_branches_and_preserves_the_losing_edit() {
+    let a = Peer::new().await;
+    let b = Peer::new().await;
+    let id = Uuid::new_v4();
+    save_dialogue(&a.store, id, Some(a.space), "Base").await;
+    let seed = b.receive(&a, &[id]).await.0;
+    assert_eq!(b.apply(&seed, None).await, [id]);
+    assert_eq!(b.store.get(id).await.unwrap().source(), dialogue("Base"));
+
+    save_dialogue(&a.store, id, Some(a.space), "Desktop edit").await;
+    save_dialogue(&b.store, id, Some(b.space), "Travel edit").await;
+    a.summary().await;
+    let incoming = a.receive(&b, &[id]).await.0;
+    assert_eq!(a.review(&incoming).await.conflicts(), [id]);
+    assert!(a.apply(&incoming, None).await.is_empty());
+    let [here, there] = a.store.compare_space_item(&incoming, id).await.unwrap();
+    assert_eq!(
+        here.body.unwrap()["data"]["nodes"][0]["text"],
+        "Desktop edit"
+    );
+    assert_eq!(
+        there.body.unwrap()["data"]["nodes"][0]["text"],
+        "Travel edit"
+    );
+    assert_eq!(a.apply(&incoming, Some(Choice::Incoming)).await, [id]);
+    let receipt = b.receive(&a, &[id]).await.0;
+    b.apply(&receipt, None).await;
+    assert_eq!(a.summary().await.heads, b.summary().await.heads);
+    for peer in [&a, &b] {
+        assert_eq!(
+            peer.store.get(id).await.unwrap().source(),
+            dialogue("Travel edit")
+        );
+        let history = peer.store.versions(id).await.unwrap().unwrap();
+        let before = peer
+            .store
+            .preview(id, Some(history.entries[1].id), &history.token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            before.body.unwrap()["data"]["nodes"][0]["text"],
+            "Desktop edit"
+        );
+    }
 }
 
 #[tokio::test]

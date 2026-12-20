@@ -65,6 +65,114 @@ async fn restore_request(store: &Store, id: Uuid, version: Uuid) -> Change {
     }
 }
 
+pub(in crate::store) fn dialogue(line: &str) -> String {
+    json!({
+        "version": 1, "filename": "ada_whitley.json", "profile": "generic", "draft": false,
+        "data": {"version": 1, "entity": "Ada", "start": "greeting",
+                 "nodes": [{"id": "greeting", "text": line, "choices": []}]}
+    })
+    .to_string()
+}
+
+pub(in crate::store) async fn save_dialogue(
+    store: &Store,
+    id: Uuid,
+    space: Option<Uuid>,
+    line: &str,
+) -> Document {
+    let revision = store.get(id).await.and_then(|doc| doc.file_revision());
+    store
+        .save_extension(
+            id,
+            "dialogue",
+            "Ada",
+            dialogue(line),
+            space.map(Some),
+            revision.as_deref(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn dialogue_restore_preserves_the_graph_and_checkpoints_unfinished_edits() {
+    let root = Library::new();
+    let store = root.load().await;
+    let id = Uuid::new_v4();
+    let graph = json!({
+        "version": 1, "profile": "generic", "filename": "ada_whitley.json", "draft": false,
+        "data": {"version": 2, "entity": "Ada", "start": "greeting", "nodes": [{
+            "id": "greeting", "text": "Olá, viajante!", "position": {"x": 12, "y": -42},
+            "choices": [{
+                "id": "after-dark", "text": "After midnight?", "next": null,
+                "when": {"all": [{"type": "trait", "trait": "Night Owl", "is": true}]},
+                "effects": [{"type": "relationship", "state": "friend"}]
+            }]
+        }]}
+    });
+    let original = serde_json::to_string_pretty(&graph).unwrap();
+    store
+        .save_extension(id, "dialogue", "Ada", original.clone(), None, None)
+        .await
+        .unwrap();
+    let first = listing(&store, id).await.entries[0].id;
+    let changed = save_dialogue(&store, id, None, "Good evening.").await;
+    let history = listing(&store, id).await;
+    assert!(history.pending);
+    let old = store
+        .preview(id, Some(first), &history.token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.kind, "extension");
+    assert_eq!(old.extension.as_deref(), Some("dialogue"));
+    assert_eq!(old.body.unwrap(), graph);
+    assert!(old.text.unwrap().contains("Olá, viajante!"));
+    assert!(old.markdown.is_none() && old.html.is_empty() && old.scene.is_none());
+    assert_eq!(old.filename, history.filename);
+    assert!(!old.collision);
+    let request = restore_request(&store, id, first).await;
+    let restored = store.change_history(id, request, 0).await.unwrap().unwrap();
+    assert_eq!(restored.entries[0].restored_from, Some(first));
+    assert_eq!(restored.entries[1].reason, "Before restore");
+    assert_ne!(restored.revision, changed.file_revision());
+    let saved = store
+        .preview(id, Some(restored.entries[1].id), &restored.token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.body.unwrap()["data"]["nodes"][0]["text"],
+        "Good evening."
+    );
+    drop(store);
+    let reopened = root.load().await.get(id).await.unwrap();
+    assert_eq!(reopened.source(), original);
+    assert_eq!(reopened.extension.unwrap().kind, "dialogue");
+}
+
+#[tokio::test]
+async fn dialogue_external_edits_rotate_the_revision_on_restart() {
+    let root = Library::new();
+    let store = root.load().await;
+    let id = Uuid::new_v4();
+    save_dialogue(&store, id, None, "Good morning.").await;
+    let first = listing(&store, id).await;
+    drop(store);
+    fs::write(root.0.join(&first.filename), dialogue("Good night."))
+        .await
+        .unwrap();
+    let store = root.load().await;
+    let after = listing(&store, id).await;
+    assert_ne!(after.revision, first.revision);
+    assert_eq!(after.entries[0].reason, "External edit");
+    assert_eq!(after.entries[1].id, first.entries[0].id);
+    assert_eq!(
+        store.get(id).await.unwrap().source(),
+        dialogue("Good night.")
+    );
+}
+
 #[tokio::test]
 async fn idle_and_continuous_deadlines_survive_closed_tabs_restarts_and_overlap() {
     let root = Library::new();

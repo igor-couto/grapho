@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 
 pub(crate) mod portable;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const IDLE: u64 = 5 * 60_000;
 const CONTINUOUS: u64 = 30 * 60_000;
@@ -90,6 +90,8 @@ enum Kind {
     Board,
     Drawing,
     Legacy,
+    // Keep existing unit variants byte-identical for content-addressed history.
+    Extension(String),
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +115,7 @@ impl Document {
         self.board_markdown
             .as_deref()
             .or_else(|| self.drawing.as_ref().map(DrawingBody::source))
+            .or_else(|| self.extension.as_ref().map(|body| body.source.as_str()))
             .or(self.raw_markdown.as_deref())
             .unwrap_or_default()
     }
@@ -131,7 +134,10 @@ impl Snapshot {
             Some(DrawingBody::LegacyMarkdown(_)) => Kind::Legacy,
             Some(_) => Kind::Drawing,
             None if doc.board_markdown.is_some() => Kind::Board,
-            None => Kind::Document,
+            None => doc
+                .extension
+                .as_ref()
+                .map_or(Kind::Document, |body| Kind::Extension(body.kind.clone())),
         };
         let mut embedded = Vec::new();
         let mut source = String::new();
@@ -233,6 +239,8 @@ impl Snapshot {
         if self.images.keys().ne(self.attachments.keys())
             || normalize_title(&self.title) != self.title
             || self.width.map(bounded_paper_width) != self.width
+            || (matches!(self.kind, Kind::Extension(_))
+                && (!self.images.is_empty() || !self.embedded.is_empty()))
         {
             return Err(invalid().into());
         }
@@ -255,6 +263,7 @@ impl Snapshot {
         doc.title = self.title.clone();
         doc.paper_width = self.width;
         doc.drawing = None;
+        doc.extension = None;
         doc.board_markdown = None;
         doc.raw_markdown = None;
         doc.content.clear();
@@ -267,6 +276,9 @@ impl Snapshot {
             Kind::Board => {
                 doc.content = board_html(&source);
                 doc.board_markdown = Some(source);
+            }
+            Kind::Extension(ref kind) => {
+                doc.extension = Some(ExtensionBody::from_source(kind, source)?);
             }
             Kind::Drawing | Kind::Legacy => {
                 let body = if self.kind == Kind::Drawing {
@@ -284,6 +296,9 @@ impl Snapshot {
     fn words(&self) -> String {
         match self.kind {
             Kind::Document | Kind::Board => html_to_text(&board_html(&self.source)),
+            Kind::Extension(ref kind) => ExtensionBody::from_source(kind, self.source.clone())
+                .map(|body| body.search_text())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -320,7 +335,7 @@ impl Snapshot {
                 }
                 format!("{} · {}", count(columns, "column"), count(cards, "card"))
             }
-            Kind::Document => {
+            Kind::Document | Kind::Extension(_) => {
                 let before = previous.map(Self::words).unwrap_or_default();
                 let after = self.words();
                 let mut counts = HashMap::<&str, i64>::new();
@@ -649,10 +664,10 @@ impl State {
             }
             changed
         };
-        // On startup the in-memory drawing already contains the new bytes.
-        // Its timeline still identifies the older scene in an open editor.
+        // On startup a dedicated JSON body already contains the new bytes.
+        // Its timeline still identifies the older version in an open editor.
         // Rotate now, even when the first sync scan has not run yet.
-        let rotate = doc.drawing.is_some()
+        let rotate = (doc.drawing.is_some() || doc.extension.is_some())
             && (changed || doc.source() != old.source() || self.connected.recheck.contains(&id));
         if rotate || self.index.documents[&id].images != next.images {
             // Atomically publish the observed generation and its live image
@@ -699,6 +714,7 @@ impl State {
                 // A missing file in a disconnected Space has no observable
                 // state. Never turn its placeholder into an empty revision.
                 let available = doc.drawing.is_some()
+                    || doc.extension.is_some()
                     || doc.markdown_file.is_some()
                     || self.tracked_markdown(id).is_none();
                 if available
@@ -845,13 +861,53 @@ pub(crate) struct Listing {
 #[derive(Serialize)]
 pub(crate) struct Preview {
     title: String,
-    kind: Kind,
+    kind: &'static str,
     width: Option<u32>,
     filename: String,
     collision: bool,
     html: String,
     markdown: Option<String>,
     scene: Option<drawing::DrawingScene>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extension: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+}
+
+impl Preview {
+    // History and Space conflict reviews expose the same read-only projection.
+    fn new(doc: Document, filename: String, collision: bool) -> Result<Self, StoreError> {
+        let mut preview = Self {
+            title: doc.title,
+            kind: "document",
+            width: doc.paper_width,
+            filename,
+            collision,
+            html: doc.content,
+            markdown: None,
+            scene: None,
+            extension: None,
+            body: None,
+            text: None,
+        };
+        if let Some(body) = doc.extension {
+            preview.kind = "extension";
+            preview.body = Some(serde_json::from_str(&body.source).map_err(io::Error::from)?);
+            preview.text = Some(body.search_text());
+            preview.extension = Some(body.kind);
+        } else if let Some(body) = doc.drawing {
+            preview.kind = "drawing";
+            preview.scene = Some(body.scene(doc.id).ok_or(StoreError::InvalidDrawing)?);
+        } else if let Some(board) = doc.board_markdown {
+            preview.kind = "board";
+            preview.markdown = Some(board);
+        } else {
+            preview.markdown = Some(doc.raw_markdown.as_deref().unwrap_or_default().into());
+        }
+        Ok(preview)
+    }
 }
 
 #[derive(Deserialize)]
@@ -918,11 +974,7 @@ impl Timeline {
 impl State {
     async fn restore_target(&self, doc: &Document) -> io::Result<(String, bool)> {
         let filename = self.choose_filename(doc).await?;
-        let suffix = doc
-            .drawing
-            .as_ref()
-            .map_or(MARKDOWN_SUFFIX, DrawingBody::suffix);
-        let target = filenames::preferred(&doc.title, suffix);
+        let target = filenames::preferred(&doc.title, doc.body_suffix());
         let duplicate = self
             .index
             .documents
@@ -991,27 +1043,7 @@ impl Store {
             current.clone()
         };
         let (filename, collision) = state.restore_target(&doc).await?;
-        let (kind, scene, markdown) = if let Some(body) = &doc.drawing {
-            (
-                Kind::Drawing,
-                Some(body.scene(id).ok_or(StoreError::InvalidDrawing)?),
-                None,
-            )
-        } else if let Some(board) = &doc.board_markdown {
-            (Kind::Board, None, Some(board.clone()))
-        } else {
-            (Kind::Document, None, Some(doc.source().to_string()))
-        };
-        Ok(Some(Preview {
-            title: doc.title,
-            kind,
-            width: doc.paper_width,
-            filename,
-            collision,
-            html: doc.content,
-            markdown,
-            scene,
-        }))
+        Ok(Some(Preview::new(doc, filename, collision)?))
     }
 
     pub(crate) async fn change_history(

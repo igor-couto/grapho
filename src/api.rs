@@ -28,9 +28,9 @@ use crate::store::history::{Action, Change, Listing, Preview};
 use crate::store::{
     summary_for, DeletedDocument, Document, DocumentKind, DocumentMatch, DocumentSummary,
     DrawingData, RelocateError, SharedStore, Space, SpaceError, SpaceSummary, StoreError,
-    EXTENSION_NAMES,
 };
 
+mod extension;
 mod portable;
 mod sync;
 
@@ -132,10 +132,7 @@ pub fn router(store: SharedStore, auth: Option<Arc<Auth>>, options: ServerOption
     // deliberately short.
     let protected = Router::new()
         .route("/", get(home_page))
-        .route("/board/new", get(new_board_page))
-        .route("/board/new/{id}", get(board_draft_page))
-        .route("/draw/new", get(new_drawing_page))
-        .route("/draw/new/{id}", get(drawing_draft_page))
+        .merge(extension::routes())
         .route("/doc/new", get(new_document_page))
         .route("/doc/new/{id}", get(draft_page))
         .route("/doc/{id}", get(editor_page))
@@ -318,42 +315,6 @@ async fn new_document_page(Query(selection): Query<LibrarySelection>) -> Respons
     selection.document_location(format!("/doc/new/{}", Uuid::new_v4()))
 }
 
-async fn new_board_page(Query(selection): Query<LibrarySelection>) -> Response {
-    selection.document_location(format!("/board/new/{}", Uuid::new_v4()))
-}
-
-async fn board_draft_page(
-    State(state): State<AppState>,
-    Path(raw_id): Path<String>,
-    Query(selection): Query<LibrarySelection>,
-) -> Response {
-    let Some(id) = parse_document_id(&raw_id) else {
-        return page_not_found();
-    };
-    if state.store.contains_active(id).await {
-        return selection.document_location(format!("/doc/{id}"));
-    }
-    board_html()
-}
-
-async fn new_drawing_page(Query(selection): Query<LibrarySelection>) -> Response {
-    selection.document_location(format!("/draw/new/{}", Uuid::new_v4()))
-}
-
-async fn drawing_draft_page(
-    State(state): State<AppState>,
-    Path(raw_id): Path<String>,
-    Query(selection): Query<LibrarySelection>,
-) -> Response {
-    let Some(id) = parse_document_id(&raw_id) else {
-        return page_not_found();
-    };
-    if state.store.contains_active(id).await {
-        return selection.document_location(format!("/doc/{id}"));
-    }
-    drawing_html()
-}
-
 async fn draft_page(
     State(state): State<AppState>,
     Path(raw_id): Path<String>,
@@ -383,19 +344,10 @@ async fn editor_page(State(state): State<AppState>, Path(raw_id): Path<String>) 
         },
     };
     match state.store.active_document_kind(id).await {
-        Some(DocumentKind::Board) => board_html(),
-        Some(DocumentKind::Drawing) => drawing_html(),
+        Some(DocumentKind::Extension(manifest)) => extension::page(manifest),
         Some(DocumentKind::Text) => editor_html(),
         None => page_not_found(),
     }
-}
-
-fn board_html() -> Response {
-    with_page_cache(Html(assets::BOARD_HTML).into_response())
-}
-
-fn drawing_html() -> Response {
-    with_page_cache(Html(assets::DRAWING_HTML).into_response())
 }
 
 fn editor_html() -> Response {
@@ -959,9 +911,9 @@ async fn update_extensions(
 }
 
 fn extension_view(extensions: BTreeSet<String>) -> BTreeMap<String, bool> {
-    EXTENSION_NAMES
+    crate::extensions::MANIFESTS
         .iter()
-        .map(|name| ((*name).to_owned(), extensions.contains(*name)))
+        .map(|m| (m.id.to_owned(), extensions.contains(m.id)))
         .collect()
 }
 
@@ -2263,6 +2215,9 @@ impl From<StoreError> for ApiError {
                 message: "This document uses a different format.".to_owned(),
             };
         }
+        if let StoreError::InvalidExtension(message) = error {
+            return Self::bad_request(message);
+        }
         if matches!(error, StoreError::InvalidDrawing) {
             return Self::bad_request(
                 "The drawing scene is invalid or uses an unsupported version.",
@@ -2713,6 +2668,167 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extension_manifest_routes_and_native_dialogue_lifecycle() {
+        use serde_json::json;
+        let (app, directory) = test_app(None).await;
+        let request = |request: Request| {
+            let router = app.clone();
+            async move { router.oneshot(request).await.unwrap() }
+        };
+        let manifest = json_body(request(get("/api/extensions/manifest")).await).await;
+        let switches = json_body(request(get("/api/extensions")).await).await;
+        assert_eq!(
+            manifest.as_array().unwrap().len(),
+            switches.as_object().unwrap().len()
+        );
+        for entry in manifest.as_array().unwrap() {
+            assert_eq!(entry["api_version"], 1);
+            assert_eq!(switches[entry["id"].as_str().unwrap()], false);
+            let url = entry["new_url"].as_str().unwrap();
+            let response = request(get(&format!("{url}?space=general"))).await;
+            let location = response.headers()[header::LOCATION].to_str().unwrap();
+            assert!(
+                location.starts_with(&format!("{url}/")) && location.ends_with("?space=general")
+            );
+            assert_eq!(request(get(location)).await.status(), StatusCode::OK);
+        }
+        let id = Uuid::new_v4();
+        let base = format!("/api/documents/{id}");
+        let url = format!("{base}/extension/dialogue");
+        let body = json!({"version":1,"filename":"first_night.json","draft":false,
+          "profile":{"version":1,"name":"Adventure","id":"adventure","catalog":{"traits":["Unused trait"]}},
+          "data":{"version":2,"entity":"Iris","start":"hello","nodes":[{"id":"hello","text":"<em>Night</em> sky","choices":[{"id":"answer","text":"Orion","next":null}]}]}});
+        let update = json!({"title":"Stargazing","body":body});
+        assert_eq!(
+            request(put_json(&format!("{base}/extension/board"), update.clone()))
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let first = json_body(request(put_json(&url, update.clone())).await).await;
+        assert_eq!(first["body"], body);
+        let path = directory.join("Stargazing.dialogue.json");
+        assert!(path.is_file());
+        assert_eq!(
+            request(put_json(&url, update)).await.status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(put_json(&base, json!({"content":"lost"})))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(post_json(&format!("{base}/board"), json!({})))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        for (term, count) in [("orion", 1), ("first_night", 1), ("unused", 0)] {
+            let result =
+                json_body(request(get(&format!("/api/documents/search?q={term}"))).await).await;
+            assert_eq!(result["matches"].as_array().unwrap().len(), count);
+            if count != 0 {
+                assert_eq!(result["matches"][0]["extension"], "dialogue");
+                assert!(!result["matches"][0]["preview"]
+                    .as_str()
+                    .unwrap()
+                    .contains("<em>Night</em>"));
+            }
+        }
+        let mut edited = first.clone();
+        edited["body"]["data"]["nodes"][0]["text"] = json!("Another night");
+        let next = json_body(request(put_json(&url, edited)).await).await;
+        assert_ne!(first["file_revision"], next["file_revision"]);
+        assert_eq!(
+            request(put_json(&url, first)).await.status(),
+            StatusCode::CONFLICT
+        );
+        let mut outside = next["body"].clone();
+        outside["data"]["nodes"][0]["text"] = json!("On disk");
+        tokio::fs::write(&path, outside.to_string()).await.unwrap();
+        assert_eq!(
+            request(put_json(&url, next)).await.status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(json_body(request(get(&url)).await).await["body"], outside);
+        let renamed = request(put_json(&base, json!({"title":"Telescope"}))).await;
+        assert!(renamed.status().is_success());
+        assert!(!path.exists());
+        assert!(directory.join("Telescope.dialogue.json").is_file());
+        let copy =
+            json_body(request(post_json(&format!("{base}/duplicate"), json!({}))).await).await;
+        assert_eq!(copy["extension"], "dialogue");
+        let copy_id = copy["id"].as_str().unwrap();
+        let copied =
+            json_body(request(get(&format!("/api/documents/{copy_id}/extension/dialogue"))).await)
+                .await;
+        assert_eq!(copied["body"]["filename"], "first_night-2.json");
+        assert_eq!(copied["body"]["data"], outside["data"]);
+        assert_eq!(
+            request(delete_request(&base)).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(request(get(&url)).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            request(post_json(&format!("{base}/restore"), json!({})))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(json_body(request(get(&url)).await).await["body"], outside);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_dialogue_cannot_replace_the_last_readable_graph() {
+        use serde_json::json;
+        let (app, directory) = test_app(None).await;
+        let id = Uuid::new_v4();
+        let url = format!("/api/documents/{id}/extension/dialogue");
+        let body = json!({"version":1,"filename":"scene.json","draft":true,"profile":"generic",
+            "data":{"version":1,"entity":"","start":"first","nodes":[{"id":"first","text":"","choices":[]}]}
+        });
+        let saved = json_body(
+            app.clone()
+                .oneshot(put_json(&url, json!({"title":"First","body":body})))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(saved["body"], body);
+        for (key, bad) in [
+            ("/version", json!(2)),
+            ("/filename", json!("../other.json")),
+            ("/filename", json!("NUL.json")),
+            ("/profile", json!("arbitrary")),
+            ("/data/nodes/0/id", json!("illegal id")),
+            ("/data/nodes/0/choices", json!([{"text":"Answer"}])),
+            ("/data/nodes", json!([])),
+        ] {
+            let mut change = saved.clone();
+            *change["body"].pointer_mut(key).unwrap() = bad;
+            let response = app.clone().oneshot(put_json(&url, change)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{key}");
+        }
+        assert_eq!(
+            json_body(app.oneshot(get(&url)).await.unwrap()).await,
+            saved
+        );
+        let file = directory.join("First.dialogue.json");
+        tokio::fs::write(&file, b"{").await.unwrap();
+        let store = Store::load(directory.clone()).await.unwrap();
+        assert!(store.list().await.is_empty());
+        assert!(store.backup_snapshot(None).await.is_err());
+        assert!(store.open(id).await.is_err());
+        tokio::fs::write(file, body.to_string()).await.unwrap();
+        assert_eq!(store.list().await[0].extension.as_deref(), Some("dialogue"));
+        assert!(store.open(id).await.unwrap().unwrap().extension.is_some());
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn extension_switches_are_shared_by_the_server_and_survive_a_restart() {
         use serde_json::json;
 
@@ -2729,23 +2845,23 @@ mod tests {
 
         assert_eq!(
             request(get(EXTENSIONS)).await,
-            json!({ "boards": false, "draw": false })
+            json!({ "boards": false, "draw": false, "dialogue": false })
         );
         assert_eq!(
             request(put_json(EXTENSIONS, json!({ "boards": true }))).await,
-            json!({ "boards": true, "draw": false })
+            json!({ "boards": true, "draw": false, "dialogue": false })
         );
         assert_eq!(
             request(put_json(EXTENSIONS, json!({ "draw": true }))).await,
-            json!({ "boards": true, "draw": true })
+            json!({ "boards": true, "draw": true, "dialogue": false })
         );
         assert_eq!(
             request(get(EXTENSIONS)).await,
-            json!({ "boards": true, "draw": true })
+            json!({ "boards": true, "draw": true, "dialogue": false })
         );
         assert_eq!(
             request(put_json(EXTENSIONS, json!({ "boards": false }))).await,
-            json!({ "boards": false, "draw": true })
+            json!({ "boards": false, "draw": true, "dialogue": false })
         );
 
         // A name this build does not have is refused and changes nothing.
@@ -2759,7 +2875,7 @@ mod tests {
         );
         assert_eq!(
             request(get(EXTENSIONS)).await,
-            json!({ "boards": false, "draw": true })
+            json!({ "boards": false, "draw": true, "dialogue": false })
         );
 
         // A restart reads the same switches from the folder, and moving the
@@ -2793,7 +2909,7 @@ mod tests {
 
         assert_eq!(
             json_body(app.clone().oneshot(get("/api/extensions")).await.unwrap()).await,
-            json!({ "boards": true, "draw": false })
+            json!({ "boards": true, "draw": false, "dialogue": false })
         );
         json_body(
             app.oneshot(put_json("/api/extensions", json!({ "draw": true })))
@@ -4272,6 +4388,9 @@ mod tests {
             "/api/documents/search?q=notes",
             "/api/documents/deleted",
             "/api/extensions",
+            "/api/extensions/manifest",
+            "/api/extensions/dialogue/documents",
+            "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/extension/dialogue",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/title",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/board",
             "/api/documents/3f0b3b0a-0c5a-4b8f-9a55-0d1f3b8a0000/drawing",

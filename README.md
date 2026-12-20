@@ -153,6 +153,57 @@ most useful: `Ctrl+O` opens documents by title, `Ctrl+S` saves now,
 `Ctrl+Shift+F` toggles focus mode, `Ctrl+Shift+M` switches between Markdown mode
 and the normal rendered view, and `/` focuses the search box on the home screen.
 
+## Writing game dialogue
+
+Enable **Dialogue** in the library's **Extensions** menu. Choose **New Document**,
+select a Space for the game, then choose **Dialogue**. Click a node to write a
+line and its replies. Drag a reply dot to connect it. **Conversation** holds the
+speaker, opening rules, game profile and export filename. **Find** searches the
+graph or the entire Space. **Checks** links to writing and logic issues.
+**Play dialogue** tests choices with simulated player and world state.
+
+Use **Files → Choose files** or **Choose folder** to import version 1 or 2
+branching dialogue JSON. Include one optional `*.profile.json` in the selection
+to supply attributes, traits, items, locations, actors, story keys and test
+presets. The generic profile accepts your own names. Each conversation carries
+its profile. New dialogues inherit the Space's profile when all custom profiles
+agree. **Conversation → Choose profile** changes just the open document.
+Import checks the whole selection first, then creates one document at a time.
+Repeat an interrupted import to skip existing export filenames.
+
+For another game, start with a profile like this in `voyage.profile.json`.
+Leave out a catalogue section to allow custom values in that section.
+Include the file with the dialogues or use **Conversation → Choose profile**.
+
+```json
+{
+  "version": 1,
+  "id": "voyage",
+  "name": "Voyage",
+  "catalog": {
+    "attributes": ["Resolve", "Perception"],
+    "traits": ["Navigator"],
+    "items": { "chart": { "label": "Sea chart" } },
+    "locations": { "harbour": "Harbour" }
+  },
+  "simulation": { "location": "harbour", "items": { "chart": 1 } }
+}
+```
+
+Grapho saves unfinished writing, positions and game rules in a
+`.dialogue.json` document of up to 8 MiB including the profile. **Saved** and
+**Draft saved** confirm a server write. After a conflict, **Save** offers a
+separate copy. Recover unsent edits in the same browser. **History** in the
+bottom bar can compare and restore previous versions.
+
+**Files → This dialogue** downloads a game file. **Whole Space (.zip)** exports
+all conversations in the Space using their game filenames and places unfinished
+work in `drafts/`. Keep drafts out of the game. A library rename keeps the game
+filename. Duplicating a document gives the copy a distinct name. Use Grapho's
+Space export to transfer profiles and history between Grapho servers. Update
+both servers to a build with Dialogue support before transferring a game Space.
+Older Grapho builds cannot open a library that contains dialogue documents.
+
 ## Version history
 
 Open **Version history** from the three-dot menu in a document, board or
@@ -186,7 +237,7 @@ includes deleted pages, every version and old images. Import only trusted files.
    Choose a folder on that server or leave it blank for the main folder. In
    Docker use a writable, persistent container path. Review any folder change,
    check the list and press **Apply changes**. General from another server gets
-   a separate named Space. Enable Boards and Draw locally if needed.
+   a separate named Space. Enable the desired extensions locally if needed.
 3. You can now turn off the PC. After editing on the Pi, export that same Space.
    Back on the PC, import the new file and choose **Update existing Space**.
    Importing another new copy instead gives it independent IDs and links.
@@ -352,7 +403,7 @@ bind-mounted host directory must be writable by that user.
 ## Data
 
 Text documents and boards use Markdown bodies named after their title, such as
-`Project Notes.md`. Drawings use title-based `.drawing.json` files. Grapho
+`Project Notes.md`. Drawings use title-based `.drawing.json` files and Dialogue uses `.dialogue.json`. Grapho
 replaces characters that filenames cannot use and adds a number when a name is
 taken. Renaming in Grapho changes the filename.
 The shared `metadata.json` keeps filenames, stable document IDs, Spaces, dates,
@@ -390,7 +441,7 @@ The folder is chosen in this order: `GRAPHO_DATA_DIR`, the folder saved on the
 Storage page, a `data/` folder in the working directory that already holds
 documents or Spaces, and the per-user default. A folder chosen in the app is remembered in
 `~/.config/grapho/config.json` on Linux, `~/Library/Preferences/Grapho/` on
-macOS, and `%APPDATA%\Grapho\` on Windows, outside the data directory itself.
+macOS, and `%APPDATA%\Grapho` on Windows, outside the data directory itself.
 Changing the main folder copies its files before switching. Dedicated Space
 folders keep their paths. Changing a Space's folder copies its files before
 switching and keeps any previous dedicated folder as a copy. Leave the Space's
@@ -499,8 +550,10 @@ machine to finish its sign-in.
 
 GPL-3.0. See [LICENSE](LICENSE).
 
-Bundled fonts are under the SIL Open Font License; their license texts are in
-`assets/fonts/`.
+Bundled fonts use the SIL Open Font License. License texts are in
+`assets/fonts/` and `assets/dialogue/NotoSerif-OFL.txt`. Dialogue bundles
+JointJS 4.2.1 under the Mozilla Public License 2.0. Its license notice is in
+`assets/dialogue/joint.js`.
 
 ### Author
 

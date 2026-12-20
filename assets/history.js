@@ -173,9 +173,10 @@ export async function openHistory(trigger, flush) {
 
   async function restore() {
     const number = listing.entries.length + (listing.pending ? 2 : 1);
-    const kind = { board: "board", drawing: "drawing", document: "document" }[version.kind];
+    const kind = version.extension || version.kind;
     const detail = "Replace “" + listing.title + "” (" + listing.filename + ") with the " + kind +
-      " “" + version.title + "” (" + version.filename + "), including its content, images and layout. " +
+      " “" + version.title + "” (" + version.filename + ")" +
+      (kind === "dialogue" ? ", including all replies, rules and node positions. " : ", including its content, images and layout. ") +
       (version.collision ? "A title or filename overlaps another file. Grapho will use the filename shown above and will leave other files alone. " : "") +
       (listing.pending ? "Saved edits will first become v" + (number - 1) + ". " : "") +
       "All versions, links and the current Space (“" + listing.space + "”) will be kept. The result will be active.";
@@ -232,7 +233,12 @@ export async function openHistory(trigger, flush) {
     const label = selected.number ? "v" + selected.number : "Current";
     content.append(node("h3", label + " · " + version.title));
     if (comparing) content.append(node("p", "Compared with current · " + current.title));
-    if (version.kind === "drawing") {
+    if (version.kind === "extension") {
+      extensionView(content, version, comparing ? current : null);
+      if (version.extension === "dialogue") {
+        content.append(node("p", "Download saves a .dialogue.json file. Open Files in a dialogue to import it.", "history-help"));
+      }
+    } else if (version.kind === "drawing") {
       await drawings(content, comparing ? [version, current] : [version], label);
     } else if (comparing) {
       if (version.kind === "board" && current.kind === "board") {
@@ -281,7 +287,9 @@ function safeFragment(html) {
 
 function download(data, entry) {
   const drawing = data.kind === "drawing";
-  let body = drawing ? JSON.stringify(data.scene) : data.markdown;
+  const extension = data.kind === "extension";
+  const suffix = extension ? "." + data.extension + ".json" : drawing ? ".drawing.json" : ".md";
+  let body = extension ? JSON.stringify(data.body, null, 2) : drawing ? JSON.stringify(data.scene) : data.markdown;
   if (data.kind === "document" && data.html.includes("<img")) {
     // Managed images are rendered in source order. Inline the original
     // bitmaps in a standalone download, leaving the live Markdown alone.
@@ -292,10 +300,10 @@ function download(data, entry) {
       return image ? prefix + image.getAttribute("src") : match;
     });
   }
-  const url = URL.createObjectURL(new Blob([body], { type: drawing ? "application/json" : "text/markdown;charset=utf-8" }));
+  const url = URL.createObjectURL(new Blob([body], { type: drawing || extension ? "application/json" : "text/markdown;charset=utf-8" }));
   const link = node("a");
   link.href = url;
-  link.download = data.title.replace(/[\\/:*?"<>|]/g, "_") + (entry.number ? " v" + entry.number : "") + (drawing ? ".drawing.json" : ".md");
+  link.download = data.title.replace(/[\\/:*?"<>|]/g, "_") + (entry.number ? " v" + entry.number : "") + suffix;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
@@ -423,8 +431,81 @@ function boardChanges(target, before, after) {
   for (const line of added) target.append(node("ins", line, "history-change"));
 }
 
+// Match by stable node ID so adding a branch doesn't shift the whole script.
+// Keep the rules and layout separate from the lines a writer is reviewing.
+export function dialogueSections({ data, ...file }) {
+  const { nodes, entity, start, ...settings } = data;
+  const sections = new Map();
+  const fields = (record, prefix = "") => Object.entries(record)
+    .map(([name, value]) => prefix + name + " · " + JSON.stringify(value));
+  sections.set(null, {
+    text: (entity || "Unnamed speaker") + " · Start at " + start,
+    details: [...fields(file, "File · "), ...fields(settings)].join("\n"),
+  });
+  for (const { id, speaker, text, variants = [], choices, ...other } of nodes) {
+    const lines = [speaker ? speaker + " · " + text : text];
+    const details = fields(other);
+    function add(label, text, extra) {
+      lines.push(label + " · " + text);
+      details.push(...fields(extra, label + " · "));
+    }
+    variants.forEach(({ text, ...extra }, i) => add("Variant " + (i + 1), text, extra));
+    choices.forEach(({ text, next, ...extra }, i) => add("Reply " + (i + 1), text + " → " + (next ?? "End"), extra));
+    sections.set(id, { text: lines.join("\n"), details: details.join("\n") });
+  }
+  return sections;
+}
+
+// Keep unchanged replies and game rules out of the way. When rows were
+// inserted or removed, retain the whole node for alignment and context.
+function dialogueChanges(target, before = "", after = "") {
+  const a = before.split("\n"), b = after.split("\n");
+  if (a.length !== b.length) return changes(target, before, after);
+  const changed = (_, i) => a[i] !== b[i];
+  changes(target, a.filter(changed).join("\n"), b.filter(changed).join("\n"));
+}
+
+function extensionView(target, before, after) {
+  if (before.extension !== "dialogue" || (after && after.extension !== "dialogue")) {
+    const source = item => JSON.stringify(item.body ?? item.markdown ?? item.scene, null, 2);
+    if (after) changes(target, source(before), source(after));
+    else target.append(node("p", before.text || source(before)));
+    return;
+  }
+  const left = dialogueSections(before.body);
+  const right = after ? dialogueSections(after.body) : new Map();
+  let shown = 0;
+  for (const id of new Set([...left.keys(), ...right.keys()])) {
+    const a = left.get(id), b = right.get(id);
+    if (after && a?.text === b?.text && a?.details === b?.details) continue;
+    shown++;
+    const group = node("div", null, "history-dialogue");
+    const label = id ?? "Conversation";
+    group.append(node("h4", label + (!after ? "" : !a ? " · Added" : !b ? " · Removed" : "")));
+    if (after) {
+      if (a?.text !== b?.text) dialogueChanges(group, a?.text, b?.text);
+      if (a?.details !== b?.details && (a?.details || b?.details)) {
+        const details = node("div", null, "history-rules");
+        dialogueChanges(details, a?.details, b?.details);
+        group.append(details);
+      }
+    } else {
+      group.append(node("p", a.text, "history-diff"));
+      if (a.details) {
+        const details = node("details", null, "history-rules");
+        details.append(node("summary", "Details"), node("p", a.details));
+        group.append(details);
+      }
+    }
+    target.append(group);
+  }
+  if (!shown) target.append(node("p", "No dialogue changes."));
+}
+
 export async function showTransferComparison(target, local, incoming) {
-  if (local.kind === "drawing" && incoming.kind === "drawing") {
+  if (local.kind === "extension" || incoming.kind === "extension") {
+    extensionView(target, local, incoming);
+  } else if (local.kind === "drawing" && incoming.kind === "drawing") {
     await drawings(target, [local, incoming], "Local", "Incoming");
   } else if (local.kind === "board" && incoming.kind === "board") {
     boardChanges(target, local, incoming);

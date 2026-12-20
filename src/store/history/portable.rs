@@ -126,11 +126,13 @@ impl Snapshot {
             .chain(self.embedded.iter().map(|(_, k)| k))
     }
 
-    fn suffix(&self) -> &'static str {
-        if self.kind == Kind::Drawing {
-            DRAWING_SUFFIX
-        } else {
-            MARKDOWN_SUFFIX
+    fn suffix(&self) -> Result<&'static str, StoreError> {
+        match &self.kind {
+            Kind::Drawing => Ok(DRAWING_SUFFIX),
+            Kind::Extension(kind) => {
+                crate::extensions::suffix(kind).ok_or(StoreError::UnknownExtension)
+            }
+            _ => Ok(MARKDOWN_SUFFIX),
         }
     }
 }
@@ -428,7 +430,7 @@ impl Package {
                     || rev.title != snapshot.title
                     || rev.deleted != snapshot.deleted
                     || (rev.id == item.latest().id
-                        && !valid_filename(&item.filename, snapshot.suffix()))
+                        && !valid_filename(&item.filename, snapshot.suffix()?))
                     || (snapshot.kind != Kind::Drawing && !snapshot.embedded.is_empty())
                     || snapshot
                         .embedded
@@ -578,21 +580,7 @@ impl Store {
         let local_dir = folder(&state.directory, id);
         async fn view(dir: &Path, id: Uuid, snapshot: Snapshot) -> Result<Preview, StoreError> {
             let (doc, _) = snapshot.unpack(dir, &Document::blank(id)).await?;
-            let scene = doc.drawing.as_ref().and_then(|b| b.scene(id));
-            Ok(Preview {
-                kind: if scene.is_some() {
-                    Kind::Drawing
-                } else {
-                    snapshot.kind
-                },
-                markdown: scene.is_none().then_some(snapshot.source),
-                scene,
-                title: doc.title,
-                width: doc.paper_width,
-                html: doc.content,
-                filename: String::new(),
-                collision: false,
-            })
+            Preview::new(doc, String::new(), false)
         }
         Ok([
             view(&local_dir, id, here.snapshot).await?,

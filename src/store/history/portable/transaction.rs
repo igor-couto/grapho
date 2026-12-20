@@ -124,6 +124,8 @@ impl Batch {
         } else {
             if !valid_filename(name, MARKDOWN_SUFFIX)
                 && !valid_filename(name, DRAWING_SUFFIX)
+                && !crate::extensions::json_suffix(name)
+                    .is_some_and(|suffix| valid_filename(name, suffix))
                 && markdown::attachment_owner(name).is_none()
             {
                 return Err(invalid());
