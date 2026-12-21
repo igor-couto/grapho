@@ -4,9 +4,23 @@
 //! copied without a `.git` directory, as the container image build does. The
 //! page then says "unknown" rather than failing.
 
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::process::Command;
 
 fn main() {
+    // All assets in a build share a namespace, including relative ES module
+    // imports. Hash the files rather than relying on a tag or Git being present
+    // (Docker and source archives have no .git directory).
+    let mut hasher = DefaultHasher::new();
+    hash_assets(Path::new("assets"), &mut hasher);
+    println!(
+        "cargo:rustc-env=GRAPHO_ASSET_VERSION={:016x}",
+        hasher.finish()
+    );
+
     let commands: [(&str, &[&str]); 3] = [
         (
             "GRAPHO_TAG",
@@ -22,6 +36,22 @@ fn main() {
     for (variable, arguments) in commands {
         if let Some(value) = git(arguments) {
             println!("cargo:rustc-env={variable}={value}");
+        }
+    }
+}
+
+fn hash_assets(directory: &Path, hasher: &mut DefaultHasher) {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .expect("read bundled assets")
+        .map(|entry| entry.expect("read asset entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        path.file_name().hash(hasher);
+        if path.is_dir() {
+            hash_assets(&path, hasher);
+        } else {
+            fs::read(&path).expect("read asset bytes").hash(hasher);
         }
     }
 }

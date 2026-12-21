@@ -375,6 +375,11 @@ async function main() {
     await cdp.send("Log.enable");
     await cdp.send("Page.enable");
     await waitForPage(cdp, base + "/", CHROME_START_TIMEOUT_MS);
+    if (process.argv.includes("--library-assets")) {
+      const { checkLibraryAssets } = await import("./library-assets-check.mjs");
+      await checkLibraryAssets({ cdp, base, evaluate, waitForExpression });
+      return;
+    }
     if (dialogueOnly) {
       const { checkDialogue } = await import("./dialogue-check.mjs");
       await checkDialogue({ cdp, base, dataDir, evaluate, waitForExpression });

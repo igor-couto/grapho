@@ -5,25 +5,32 @@
 
   let observeSync;
 
-  async function request(url, data) {
-    const response = await fetch(url, {
-      cache: "no-store",
-      // Keep local recovery available if a mobile connection silently stalls.
-      signal: AbortSignal.timeout?.(30000),
-      ...(data === undefined ? {} : {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      }),
-    });
-    const result = await response.json().catch(() => null);
-    if (!response.ok || result === null) {
-      const message = response.status === 401 ? "Please sign in again." :
-        result?.error || "Could not read the response from Grapho.";
-      throw Object.assign(new Error(message), { status: response.status });
+  async function request(url, data, timeoutMs = 30000) {
+    // Keep local recovery available if a mobile connection silently stalls,
+    // including browsers that do not yet support AbortSignal.timeout.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, {
+        cache: "no-store",
+        signal: controller.signal,
+        ...(data === undefined ? {} : {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result === null) {
+        const message = response.status === 401 ? "Please sign in again." :
+          result?.error || "Could not read the response from Grapho.";
+        throw Object.assign(new Error(message), { status: response.status });
+      }
+      if (url.startsWith("/api/documents/")) observeSync?.(response);
+      return result;
+    } finally {
+      clearTimeout(timeout);
     }
-    if (url.startsWith("/api/documents/")) observeSync?.(response);
-    return result;
   }
 
   const scope = space => space ? "?space=" + encodeURIComponent(space) : "";
@@ -42,7 +49,7 @@
 
   window.GraphoHost = Object.freeze({
     uuid,
-    manifests: () => request("/api/extensions/manifest"),
+    manifests: () => request("/api/extensions/manifest", undefined, 15000),
     read: (kind, id) => request(endpoint(kind, id)),
     save: (kind, id, update, space) => request(endpoint(kind, id) + scope(space), update),
     list: (kind, space) => request("/api/extensions/" + encodeURIComponent(kind) + "/documents" + scope(space)),

@@ -5,7 +5,7 @@ FROM rust:1.89-alpine AS build
 RUN apk add --no-cache build-base ca-certificates
 
 WORKDIR /src
-COPY Cargo.toml Cargo.lock LICENSE ./
+COPY Cargo.toml Cargo.lock LICENSE build.rs ./
 COPY src ./src
 COPY assets ./assets
 

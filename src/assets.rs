@@ -13,6 +13,17 @@ pub const STORAGE_HTML: &str = include_str!("../assets/storage.html");
 pub const SHORTCUTS_HTML: &str = include_str!("../assets/shortcuts.html");
 pub const VERSION_HTML: &str = include_str!("../assets/version.html");
 
+// A cached script or stylesheet from before an upgrade must not be used by
+// new HTML. A directory prefix also versions relative module and worker URLs.
+pub const VERSION_PREFIX: &str = concat!("v-", env!("GRAPHO_ASSET_VERSION"), "/");
+
+pub fn versioned_page(html: &str) -> String {
+    html.replace(
+        "\"/assets/",
+        concat!("\"/assets/v-", env!("GRAPHO_ASSET_VERSION"), "/"),
+    )
+}
+
 pub fn find(path: &str) -> Option<Asset> {
     let asset = match path {
         "app.css" => Asset {

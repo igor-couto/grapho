@@ -211,7 +211,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await press(card);
   await wait(q("#node-editor[open]"));
   assert.equal(await js(`(async () => {
-    const {checkEditors} = await import('/assets/transfer-events.js');
+    const {checkEditors} = await import(new URL('transfer-events.js', document.querySelector('script[src$="/extension-host.js"]').src).href);
     try { await checkEditors('${writing}', ['${copy}']); return false; }
     catch (error) { return error.message.includes('pending changes'); }
   })()`), true);
@@ -219,7 +219,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   const remote = await api(doc(copy));
   remote.body.data.nodes[0].text = "Arrived from another Grapho Space.";
   await api(doc(copy), "PUT", remote);
-  await js(`import('/assets/transfer-events.js').then(m => m.refreshTabs(['${copy}']))`);
+  await js(`import(new URL('transfer-events.js', document.querySelector('script[src$="/extension-host.js"]').src).href).then(m => m.refreshTabs(['${copy}']))`);
   await wait(`${q("#paper")}?.textContent.includes("Arrived from")`);
   console.log("PASS Dialogue blocks transfers during editing and refreshes an idle graph after a transfer");
 

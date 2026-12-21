@@ -256,7 +256,7 @@ async fn home_page() -> Response {
     with_page_cache(
         (
             [(header::CACHE_CONTROL, "no-cache")],
-            Html(assets::INDEX_HTML),
+            Html(assets::versioned_page(assets::INDEX_HTML)),
         )
             .into_response(),
     )
@@ -351,15 +351,15 @@ async fn editor_page(State(state): State<AppState>, Path(raw_id): Path<String>) 
 }
 
 fn editor_html() -> Response {
-    with_page_cache(Html(assets::EDITOR_HTML).into_response())
+    with_page_cache(Html(assets::versioned_page(assets::EDITOR_HTML)).into_response())
 }
 
 async fn storage_page() -> Response {
-    with_page_cache(Html(assets::STORAGE_HTML).into_response())
+    with_page_cache(Html(assets::versioned_page(assets::STORAGE_HTML)).into_response())
 }
 
 async fn shortcuts_page() -> Response {
-    with_page_cache(Html(assets::SHORTCUTS_HTML).into_response())
+    with_page_cache(Html(assets::versioned_page(assets::SHORTCUTS_HTML)).into_response())
 }
 
 async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -376,20 +376,24 @@ async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Html(assets::LOGIN_HTML),
+        Html(assets::versioned_page(assets::LOGIN_HTML)),
     )
         .into_response()
 }
 
 async fn asset(Path(path): Path<String>) -> Response {
-    let Some(asset) = assets::find(&path) else {
+    let (path, cache) = match path.strip_prefix(assets::VERSION_PREFIX) {
+        Some(path) => (path, "public, max-age=31536000, immutable"),
+        None => (path.as_str(), "no-cache"),
+    };
+    let Some(asset) = assets::find(path) else {
         return page_not_found();
     };
 
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, asset.content_type)
-        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CACHE_CONTROL, cache)
         .body(Body::from(asset.bytes))
         .expect("static asset response is valid")
 }
@@ -1833,7 +1837,7 @@ fn oauth_page(title: &str, message: &str, redirect: Option<&str>) -> Response {
     with_page_cache(
         (
             [(header::CACHE_CONTROL, "no-store")],
-            Html(page).into_response(),
+            Html(assets::versioned_page(&page)).into_response(),
         )
             .into_response(),
     )
@@ -2020,7 +2024,7 @@ async fn version_page() -> Response {
             &build_fact(option_env!("GRAPHO_COMMIT_DATE"), "unknown"),
         );
 
-    with_page_cache(Html(page).into_response())
+    with_page_cache(Html(assets::versioned_page(&page)).into_response())
 }
 
 /// Git values reach the page from the build, so they are escaped like any other
@@ -2042,7 +2046,13 @@ async fn not_found(request: Request) -> Response {
 }
 
 fn page_not_found() -> Response {
-    with_page_cache((StatusCode::NOT_FOUND, Html(assets::NOT_FOUND_HTML)).into_response())
+    with_page_cache(
+        (
+            StatusCode::NOT_FOUND,
+            Html(assets::versioned_page(assets::NOT_FOUND_HTML)),
+        )
+            .into_response(),
+    )
 }
 
 fn with_page_cache(mut response: Response) -> Response {
@@ -4559,6 +4569,54 @@ mod tests {
         assert!(body.contains(env!("CARGO_PKG_VERSION")));
         assert!(!body.contains("{{"), "every placeholder is replaced");
 
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn bundled_assets_use_one_build_namespace() {
+        let (app, directory) = test_app(None).await;
+        let prefix = format!("/assets/{}", assets::VERSION_PREFIX);
+        for page in ["/", "/storage", "/shortcuts", "/version"] {
+            let response = app.clone().oneshot(get(page)).await.unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let html = std::str::from_utf8(&bytes).unwrap();
+            assert!(html.contains(&format!("{prefix}app.css")));
+            assert!(!html.replace(&prefix, "").contains("\"/assets/"));
+        }
+        for name in [
+            "app.css",
+            "home.js",
+            "extensions.js",
+            "extension-host.js",
+            "doc/model.js",
+            "fonts/inter-latin.woff2",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(get(&format!("{prefix}{name}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 16 << 20)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), assets::find(name).unwrap().bytes);
+        }
+        let response = app
+            .clone()
+            .oneshot(get("/assets/v-obsolete/home.js"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = app.oneshot(get("/assets/home.js")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
 

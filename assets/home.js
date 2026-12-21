@@ -458,8 +458,11 @@ import {
 
   function prepareExtensions() {
     if (state.extensionOptionsReady) return state.extensionOptionsReady;
+    var status = els.extensionOptions.querySelector("[role=status]");
+    status.textContent = "Loading extensions…";
     state.extensionOptionsReady = Promise.all([loadExtensionManifest(), loadExtensions()])
-      .then(function ([manifest]) {
+      .then(function ([manifest, switchesLoaded]) {
+        if (!switchesLoaded) throw new Error("Extension switches unavailable");
         var switches = document.createDocumentFragment();
         var types = document.createDocumentFragment();
         manifest.forEach(function (item, index) {
@@ -489,10 +492,12 @@ import {
         els.extensionOptions.replaceChildren(switches);
         els.documentTypeOptions.append(types);
         syncExtensions();
-      }, function () {
+      }).catch(function () {
         state.extensionOptionsReady = null;
-        els.extensionOptions.querySelector("[role=status]").textContent =
-          "Couldn't load extensions. Reopen this dialog to try again.";
+        status.textContent = "Couldn't load extensions. Reopen this dialog to try again.";
+        els.extensionOptions.replaceChildren(status);
+        els.documentTypeOptions.querySelectorAll("[data-document-extension]").forEach(option => option.remove());
+        syncExtensions();
       });
     return state.extensionOptionsReady;
   }

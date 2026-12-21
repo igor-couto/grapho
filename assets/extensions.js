@@ -66,15 +66,24 @@ function refresh() {
   if (refreshing) return refreshing;
   const askedAt = changeSerial;
   refreshing = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch(ENDPOINT, {
         headers: { Accept: "application/json" },
         cache: "no-store",
+        signal: controller.signal,
       });
-      if (response.ok) apply(await response.json(), askedAt);
+      if (!response.ok) return false;
+      const switches = await response.json();
+      if (!switches || typeof switches !== "object" || Array.isArray(switches)) return false;
+      apply(switches, askedAt);
+      return true;
     } catch {
       // Keep the last answer. A page still works with the switches it has.
+      return false;
     } finally {
+      clearTimeout(timeout);
       refreshing = null;
     }
   })();
@@ -82,7 +91,7 @@ function refresh() {
 }
 
 export function loadExtensions() {
-  return loaded ? Promise.resolve() : refresh();
+  return loaded ? Promise.resolve(true) : refresh();
 }
 
 export function refreshExtensions() {

@@ -38,7 +38,7 @@ jobs:
       - name: Test
         run: cargo test --locked --all-targets
 
-      - name: Install Node for sync tests
+      - name: Install Node for browser and sync tests
         uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -51,6 +51,14 @@ jobs:
           node test/sync-spaces.mjs
           node test/sync-divergence.mjs
           node test/sync-network.mjs
+
+      - name: Test extension request recovery
+        run: node --test test/extensions.test.mjs
+
+      - name: Test library assets and extension dialog in Chrome
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: node test/app-check.mjs --library-assets
 
       - name: Test pairing and conflict review in Chrome
         if: runner.os == 'Linux'

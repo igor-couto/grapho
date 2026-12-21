@@ -54,7 +54,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 pub(super) fn page(manifest: &extensions::Manifest) -> Response {
-    with_page_cache(Html(manifest.editor).into_response())
+    with_page_cache(Html(assets::versioned_page(manifest.editor)).into_response())
 }
 
 // Preserve authoring order through save and export. Reordering every field
