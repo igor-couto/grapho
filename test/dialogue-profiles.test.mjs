@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInThisContext } from "node:vm";
 import { crc32 } from "node:zlib";
+import { dialogueModules } from "./dialogue-fixtures.mjs";
 
-// Evaluate the editor's classic scripts together, in their browser order.
-const scripts = ["profiles", "rules", "model", "exchange"]
-  .map(name => readFileSync(new URL("../assets/dialogue/" + name + ".js", import.meta.url), "utf8"))
-  .join("\n");
-const [profiles, rules, model, exchange] = runInThisContext(
-  "(() => {\n" + scripts + "\nreturn [DialogueProfiles, DialogueRules, DialogueModel, DialogueExchange]; })()"
-);
+const { profiles, rules, model, exchange } = dialogueModules();
 const file = (name, value) => new File(["\uFEFF", JSON.stringify(value)], name);
 const profile = {
   version: 1, id: "harbor", name: "Harbor",

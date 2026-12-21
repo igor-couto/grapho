@@ -349,8 +349,18 @@ async fn publish_new(temp: &Path, path: &Path) -> io::Result<()> {
         fn MoveFileW(src: *const u16, dst: *const u16) -> i32;
     }
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    let src = wide(temp);
-    let dst = wide(path);
+    // A UUID plus the image digest can take an ordinary Space past MAX_PATH.
+    // Unlike Rust's filesystem functions, MoveFileW needs a verbatim path
+    // here. Resolve only the common parent, never a competing destination.
+    let (src, dst) = if path.as_os_str().len().max(temp.as_os_str().len()) >= 260 {
+        let parent = fs::canonicalize(path.parent().ok_or_else(invalid)?).await?;
+        (
+            wide(&parent.join(temp.file_name().ok_or_else(invalid)?)),
+            wide(&parent.join(path.file_name().ok_or_else(invalid)?)),
+        )
+    } else {
+        (wide(temp), wide(path))
+    };
     tokio::task::spawn_blocking(move || {
         // SAFETY: both UTF-16 buffers are NUL terminated and live through the call.
         if unsafe { MoveFileW(src.as_ptr(), dst.as_ptr()) } == 0 {
@@ -384,6 +394,25 @@ pub(crate) async fn recover(root: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn publish_long_attachment_paths_without_replacing_another_file() {
+        let root = Scratch::new().await.unwrap();
+        let dir = root.0.join("notes".repeat(32));
+        fs::create_dir(&dir).await.unwrap();
+        let temp = dir.join(".grapho-new");
+        let path = dir.join(format!("{}-{}.png", Uuid::new_v4(), digest(b"image")));
+        fs::write(&temp, b"image").await.unwrap();
+        publish_new(&temp, &path).await.unwrap();
+        fs::write(&temp, b"second").await.unwrap();
+        assert_eq!(
+            publish_new(&temp, &path).await.unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(path).await.unwrap(), b"image");
+        assert_eq!(fs::read(temp).await.unwrap(), b"second");
+    }
 
     #[tokio::test]
     async fn a_crash_before_publication_or_during_cleanup_never_claims_a_new_file() {

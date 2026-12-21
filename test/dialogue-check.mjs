@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { archiveFiles } from "./dialogue-fixtures.mjs";
 
 const card = "#paper [joint-selector=card]";
 const q = selector => `document.querySelector(${JSON.stringify(selector)})`;
@@ -417,23 +418,4 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   assert.ok(requests.some(r => r.url.startsWith(base + doc(id)) && r.status === 409));
   assert.deepEqual(requests.filter(r => r.status >= 400 && !(r.status === 409 && r.url.startsWith(base + doc(id))))
     .map(r => [r.status, r.url]), []);
-}
-
-// The exporter writes uncompressed UTF-8 ZIP entries. Walk the downloaded
-// file's records directly, independently of the browser exporter.
-function archiveFiles(bytes) {
-  const files = new Map();
-  let i = 0;
-  while (bytes.readUInt32LE(i) === 0x04034b50) {
-    assert.equal(bytes.readUInt16LE(i + 8), 0);
-    const length = bytes.readUInt32LE(i + 18);
-    const endName = i + 30 + bytes.readUInt16LE(i + 26);
-    const name = bytes.toString("utf8", i + 30, endName);
-    assert.ok(!files.has(name), name);
-    i = endName + bytes.readUInt16LE(i + 28);
-    if (name.endsWith(".json")) files.set(name, JSON.parse(bytes.toString("utf8", i, i + length)));
-    i += length;
-  }
-  assert.equal(bytes.readUInt32LE(i), 0x02014b50);
-  return files;
 }

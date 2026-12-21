@@ -49,6 +49,7 @@ jobs:
         run: |
           node --test test/sync-events.test.mjs
           node test/sync-spaces.mjs
+          node test/sync-desktop-offline.mjs
           node test/sync-divergence.mjs
           node test/sync-network.mjs
 

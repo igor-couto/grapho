@@ -1227,6 +1227,7 @@ node test/app-check.mjs --history  # protected synthetic library, all editors an
 node test/app-check.mjs --portable # two synthetic servers, browser round trip and conflicts
 node test/app-check.mjs --sync # archive round trip, pairing, phone edits and conflict review
 node test/sync-spaces.mjs # 45-document project, dictionary-only pairing, two pairs and folder recovery
+node test/sync-desktop-offline.mjs # stop desktop, edit on peer, restart, verify automatic sync and Dialogue ZIP
 node test/sync-divergence.mjs # offline branches, all conflict choices, restore and history convergence
 node test/sync-network.mjs # two protected servers, failure injection, bytes and save latency
 node test/sync-docker.mjs  # build, pair, replace both containers and sync an offline edit
@@ -1259,6 +1260,13 @@ Do not start a second server on that port while one is running.
 Set `GRAPHO_DIALOGUE_DIR` to a folder containing two or more playable JSON files
 and an optional game profile to include that project in the Dialogue browser
 round trip. Only disposable test servers receive these imports.
+
+The desktop-offline test uses two protected loopback servers and temporary
+folders. It runs with built-in fixtures by default. To rehearse with game data,
+set `GRAPHO_DIALOGUE_DIR` to a folder of playable JSON files and optionally
+`GRAPHO_DIALOGUE_PROFILE` if the profile is outside that folder. Inputs are
+read only and the ZIP is checked in memory. The 30 named saves run back to
+back without advancing the clock. Set `GRAPHO_BIN` to test an installed build.
 
 ## Housekeeping
 
