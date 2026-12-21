@@ -93,6 +93,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   assert.equal(await js(`${q("#newDocumentSpace")}.value`), writing);
   await press(create);
   await wait(`location.pathname.startsWith('/dialogue/new/') && ${q(card)}`);
+  assert.equal(await js(`!!${q('#save, .topbar [aria-label="Save"]')}`), false);
   const id = await js("location.pathname.split('/').pop()");
   const title = "The ferryman";
   const first = "Before daybreak, look for a green lantern.";
@@ -100,9 +101,18 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await press("#dialogue-settings");
   await input("#entity-name", "Ferryman");
   await press("#node-done");
-  await line(first);
   await ready(id);
+  // Fail one autosave while the node stays open. Touch users must be able
+  // to retry here without a permanent toolbar button or a keyboard shortcut.
+  await press(card);
+  await cdp.send("Network.setBlockedURLs", { urls: [base + doc(id)] });
+  await input("#line", first);
+  await wait(`${q("#node-status button")}?.textContent === 'Retry'`);
+  await cdp.send("Network.setBlockedURLs", { urls: [] });
+  await press("#node-status button");
   await saved();
+  assert.equal(await js(`!!${q("#status button, #node-status button")}`), false);
+  await press("#node-done");
   const original = await api(doc(id));
   assert.equal(original.space_id, writing);
   assert.equal(original.title, title);
@@ -184,8 +194,9 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await api(doc(id), "PUT", { title, body: newer, file_revision: restored.file_revision });
   const local = "Written offline on the phone.";
   await line(local);
-  const conflict = `${q("#status")}.textContent.includes("Newer server version")`;
+  const conflict = `${q("#status button")}?.textContent === "Keep a copy"`;
   await wait(conflict);
+  assert.equal(await js(`${q("#node-status button")}.textContent`), "Keep a copy");
   assert.deepEqual((await api(doc(id))).body, newer);
   await cdp.leaveConflictedTab(base + "/");
   await wait(q("#libraryMenuButton"));
@@ -194,7 +205,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await press("#recover");
   await wait(conflict);
   const since = cdp.events.length;
-  const click = press("#save");
+  const click = press("#status button");
   for (let i = 0; i < 80 && !cdp.events.slice(since).some(e => e.method === "Page.javascriptDialogOpening"); i++) {
     await sleep(50);
   }
@@ -205,6 +216,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await wait(`location.pathname.startsWith("/doc/") && !location.pathname.endsWith("${id}")`);
   const copy = await js("location.pathname.split('/').pop()");
   await ready(copy);
+  assert.equal(await js(`!!${q("#status button, #node-status button")}`), false);
   assert.equal((await api(doc(copy))).body.data.nodes[0].text, local);
   assert.deepEqual((await api(doc(id))).body, newer);
   console.log("PASS Dialogue stale edit, recovery after leaving the page and saving a separate copy");
@@ -303,6 +315,7 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   await goto("/doc/" + sampleDoc.id);
   await ready(sampleDoc.id);
   await paint();
+  assert.equal(await js(`!!${q('#save, .topbar [aria-label="Save"]')}`), false);
   await wait(`${graph}.dataset.palette === "graphite"`);
   await press("#graph-settings");
   await wait(q("#appearance[open]"));

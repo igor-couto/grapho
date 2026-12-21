@@ -41,7 +41,7 @@ function dialogueSession(editor) {
   }
 
   function showConflict() {
-    editor.status('Newer server version. Choose Save to keep a copy.', true);
+    editor.status('Newer server version.', true, { label: 'Keep a copy', run: () => flush(true) });
   }
 
   function signIn() {
@@ -99,10 +99,12 @@ function dialogueSession(editor) {
         restoredRevision = revision;
         conflict = true;
         showConflict();
-      } else {
+      } else if (error.status === 401) {
         editor.status(error.message, true);
-        if (error.status === 401) signIn();
-        else if (snapshot !== editor.snapshot()) changed();
+        signIn();
+      } else {
+        editor.status(error.message, true, { label: 'Retry', run: () => flush() });
+        if (snapshot !== editor.snapshot()) changed();
       }
       return false;
     }

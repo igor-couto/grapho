@@ -112,10 +112,12 @@ const graph = new DialogueGraph(byId('viewport'), byId('paper'), {
   zoom(value) { byId('zoom-reset').textContent = `${Math.round(value * 100)}%`; },
 });
 
-function setStatus(message, error = false) {
+function setStatus(message, error = false, action) {
   for (const id of ['status', 'node-status']) {
-    byId(id).textContent = message;
-    byId(id).classList.toggle('error', error);
+    const target = byId(id);
+    target.textContent = message;
+    target.classList.toggle('error', error);
+    if (action) target.append(' ', button(action.label, action.run));
   }
 }
 
@@ -242,7 +244,7 @@ async function start() {
     catch (error) { libraryError = error.message; }
     drafts = recoveryStore();
     install(entry);
-    for (const control of [title, byId('save'), byId('exchange')]) control.disabled = false;
+    for (const control of [title, byId('exchange')]) control.disabled = false;
     for (const panel of document.querySelectorAll('[inert]')) panel.inert = false;
     offerRecovery();
     document.fonts.ready.then(draw);
@@ -875,7 +877,6 @@ for (const id of ['file-input', 'folder']) {
   };
 }
 byId('all-dialogues').onclick = () => navigate(server.library());
-byId('save').onclick = () => save();
 byId('version-history').onclick = server.showHistory;
 byId('add-node').onclick = () => addNode();
 byId('dialogue-settings').onclick = editConversation;
