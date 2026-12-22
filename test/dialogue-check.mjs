@@ -348,10 +348,22 @@ export async function checkDialogue({ cdp, base, dataDir, evaluate, waitForExpre
   assert.ok(Math.abs(after.x + (x + 50 - before.x) * scale - (x + 60)) <= 2, "pinch anchor X");
   assert.ok(Math.abs(after.y + (y - before.y) * scale - (y + 20)) <= 2, "pinch anchor Y");
   assert.ok(await js("visualViewport.scale === 1 && !document.querySelector('dialog[open]') && undo.disabled"));
+  // Fit from the wide toolbar, then verify the overview survives a return to phone widths.
+  await size(1024);
+  await paint();
+  for (const control of ["#zoom-out", "#zoom-reset", "#zoom-in", "#fit"]) {
+    assert.ok((await box(control)).width > 0, control + " visible on desktop");
+  }
   await press("#fit");
-  for (const width of [360, 390]) {
+  for (const width of [780, 320, 360, 390]) {
     await size(width);
     await paint();
+    assert.equal((await box(".zoom-controls")).width, 0, "zoom controls hidden at " + width);
+    assert.ok(await js(`(() => {
+      const buttons = [...document.querySelectorAll(".graph-actions button, .history-controls button")];
+      const rects = buttons.map(button => button.getBoundingClientRect());
+      return rects.length === 6 && rects.every(r => r.top === rects[0].top && r.width >= 44 && r.height >= 44);
+    })()`), "single row of touch targets at " + width);
     assert.ok(await js(`(() => {
       const area = ${q("#viewport")}.getBoundingClientRect();
       return document.documentElement.scrollWidth <= innerWidth &&

@@ -225,30 +225,21 @@ dialog:where([id])::backdrop { background: rgb(0 0 0 / 60%); }
   #find::before { margin: 0; }
   #find { min-width: 36px; }
 }
-/* Keep a single tool row in landscape without shrinking touch targets. */
-@container (min-width: 560px) and (max-width: 700px) {
+@container (max-width: 559px) {
+  .tree-toolbar { flex-wrap: wrap; row-gap: 4px; }
+  .graph-actions { flex: 1; }
+  .graph-actions button { flex: 1 0 auto; }
+  #preview span { display: none; }
+}
+@container (max-width: 430px) {
   .tree-toolbar { gap: 5px; padding-inline: 4px; }
   .tree-toolbar .graph-actions { gap: 4px; }
-  .graph-actions button { padding-inline: 3px; font-size: 12px; }
-  #preview span { display: none; }
-  .zoom-controls { padding: 0; border: 0; }
-  #zoom-reset { min-width: 48px; }
-}
-@container (min-width: 560px) and (max-width: 600px) {
+  .graph-actions button { font-size: 12px; padding-inline: 3px; }
   #layout::before { display: none; }
 }
-@container (max-width: 559px) {
-  .tree-toolbar { flex-wrap: wrap; row-gap: 4px; padding-bottom: 3px; }
-  .graph-actions { width: 100%; }
-  .graph-actions button { flex: 1 0 auto; }
-  .history-controls { margin-inline-start: 0; }
-  .zoom-controls { margin-inline-start: auto; padding: 0; border: 0; }
-  .tree-toolbar :where(.icon-only, #zoom-reset) { min-width: 42px; }
-  #zoom-reset { min-width: 56px; }
-}
-@container (max-width: 410px) {
-  #preview span { display: none; }
-  .graph-actions button { font-size: 12px; padding-inline: 3px; }
+@container (max-width: 359px) {
+  .tree-toolbar .graph-actions { gap: 2px; }
+  #add-node::before, #preview::before { display: none; }
 }
 @media (max-width: 559px) {
   .graph-bar { gap: 3px; padding: 4px 8px; font-size: 12px; }
@@ -263,6 +254,7 @@ dialog:where([id])::backdrop { background: rgb(0 0 0 / 60%); }
 #files section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 #files p:not(:empty) { margin: 8px 0 12px; color: var(--ink-soft); overflow-wrap: anywhere; }
 @media (max-width: 780px) {
+  .tree-toolbar .zoom-controls { display: none; }
   .topbar { gap: 6px; padding-inline: 8px; }
   .actions { gap: 5px; }
   .topbar button { padding: 6px 8px; }
@@ -275,7 +267,7 @@ dialog:where([id])::backdrop { background: rgb(0 0 0 / 60%); }
 @media (max-width: 780px), (pointer: coarse) {
   :is(.topbar, .tree-toolbar, .graph-bar, #search, #files, #checks) :is(button, input, select) { min-height: 44px; }
   :is(#search, #files) :is(input, select) { font-size: 16px; }
-  .tree-toolbar .icon-only, #find { min-width: 44px; }
+  .tree-toolbar button, #find { min-width: 44px; }
   .tree-toolbar .icon-only { --icon-size: 22px; }
   .topbar, .tree-toolbar, .graph-bar { padding-block: 4px; }
   #matches, #preview-choices { grid-template-columns: minmax(0, 1fr); }
